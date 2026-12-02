@@ -1,0 +1,843 @@
+{
+  "pg": 19,
+  "baseline": {
+    "Q1 point lookup": {
+      "query": "SELECT * FROM orders WHERE customer_id = 42",
+      "queryid": 1867902732671990975,
+      "plan_id": -4715155919537962346,
+      "plan": "Bitmap Heap Scan on orders\n  Recheck Cond: (customer_id = 42)\n  ->  Bitmap Index Scan on orders_customer\n        Index Cond: (customer_id = 42)",
+      "advice": "BITMAP_HEAP_SCAN(orders) NO_GATHER(orders)",
+      "hints": "BitmapScan(orders orders_customer)\nSet(enable_material off)\nSet(enable_memoize off)\nSet(enable_eager_aggregate off)",
+      "core_queryid_matches": true
+    },
+    "Q2 range count": {
+      "query": "SELECT count(*) FROM orders WHERE created > now() - interval '30 days'",
+      "queryid": -3549403378438213630,
+      "plan_id": -6998017940829915856,
+      "plan": "Aggregate\n  ->  Bitmap Heap Scan on orders\n        Recheck Cond: (created > (now() - '30 days'::interval))\n        ->  Bitmap Index Scan on orders_created\n              Index Cond: (created > (now() - '30 days'::interval))",
+      "advice": "BITMAP_HEAP_SCAN(orders) NO_GATHER(orders)",
+      "hints": "BitmapScan(orders orders_created)\nSet(enable_material off)\nSet(enable_memoize off)\nSet(enable_eager_aggregate off)",
+      "core_queryid_matches": true
+    },
+    "Q3 join + aggregate": {
+      "query": "SELECT c.region, count(*), sum(o.total) FROM customers c JOIN orders o ON o.customer_id = c.id WHERE c.region = 'north' GROUP BY c.region",
+      "queryid": 7263182842136554007,
+      "plan_id": -7244464752184074413,
+      "plan": "GroupAggregate\n  ->  Hash Join\n        Hash Cond: (o.customer_id = c.id)\n        ->  Seq Scan on orders o\n        ->  Hash\n              ->  Seq Scan on customers c\n                    Filter: (region = 'north'::text)",
+      "advice": "JOIN_ORDER(o c) HASH_JOIN(c) SEQ_SCAN(o c) NO_GATHER(c o)",
+      "hints": "SeqScan(o)\nSeqScan(c)\nHashJoin(o c)\nLeading((o c))\nSet(enable_material off)\nSet(enable_memoize off)\nSet(enable_hashagg off)\nSet(enable_eager_aggregate off)",
+      "core_queryid_matches": true
+    },
+    "Q4 3-way join": {
+      "query": "SELECT p.category, sum(i.qty) FROM order_items i JOIN orders o ON o.id = i.order_id JOIN products p ON p.id = i.product_id WHERE o.status = 'open' GROUP BY p.category",
+      "queryid": -4357498811955533137,
+      "plan_id": -4543662005685647456,
+      "plan": "GroupAggregate\n  Group Key: p.category\n  ->  Sort\n        Sort Key: p.category\n        ->  Nested Loop\n              ->  Nested Loop\n                    ->  Index Scan using items_product on order_items i\n                    ->  Index Scan using orders_pkey on orders o\n                          Index Cond: (id = i.order_id)\n                          Filter: (status = 'open'::text)\n              ->  Index Scan using products_pkey on products p\n                    Index Cond: (id = i.product_id)",
+      "advice": "JOIN_ORDER(i o p) NESTED_LOOP_PLAIN(o p) INDEX_SCAN(i public.items_product o public.orders_pkey p public.products_pkey) NO_GATHER(i o p)",
+      "hints": "IndexScan(i items_product)\nIndexScan(o orders_pkey)\nIndexScan(p products_pkey)\nNestLoop(i o p)\nNestLoop(i o)\nLeading(((i o) p))\nSet(enable_material off)\nSet(enable_memoize off)\nSet(enable_hashagg off)\nSet(enable_eager_aggregate off)",
+      "core_queryid_matches": true
+    },
+    "Q5 4-way join": {
+      "query": "SELECT c.name, p.name, i.qty FROM customers c JOIN orders o ON o.customer_id = c.id JOIN order_items i ON i.order_id = o.id JOIN products p ON p.id = i.product_id WHERE c.id = 7 AND p.category = 'cat3'",
+      "queryid": 6505881718931926767,
+      "plan_id": -1136085028804831754,
+      "plan": "Nested Loop\n  ->  Nested Loop\n        ->  Nested Loop\n              ->  Index Scan using items_product on order_items i\n              ->  Index Scan using orders_pkey on orders o\n                    Index Cond: (id = i.order_id)\n                    Filter: (customer_id = 7)\n        ->  Index Scan using customers_pkey on customers c\n              Index Cond: (id = 7)\n  ->  Index Scan using products_pkey on products p\n        Index Cond: (id = i.product_id)\n        Filter: (category = 'cat3'::text)",
+      "advice": "JOIN_ORDER(i o c p) NESTED_LOOP_PLAIN(o c p) INDEX_SCAN(i public.items_product o public.orders_pkey c public.customers_pkey p public.products_pkey) NO_GATHER(c o i p)",
+      "hints": "IndexScan(i items_product)\nIndexScan(o orders_pkey)\nIndexScan(c customers_pkey)\nIndexScan(p products_pkey)\nNestLoop(i o c p)\nNestLoop(i o c)\nNestLoop(i o)\nLeading((((i o) c) p))\nSet(enable_material off)\nSet(enable_memoize off)\nSet(enable_eager_aggregate off)",
+      "core_queryid_matches": true
+    },
+    "Q6 left join": {
+      "query": "SELECT c.id, count(o.id) FROM customers c LEFT JOIN orders o ON o.customer_id = c.id AND o.status = 'open' WHERE c.tier = 3 GROUP BY c.id",
+      "queryid": 5131354497343635635,
+      "plan_id": 1255821404957977727,
+      "plan": "HashAggregate\n  Group Key: c.id\n  ->  Hash Right Join\n        Hash Cond: (o.customer_id = c.id)\n        ->  Seq Scan on orders o\n              Filter: (status = 'open'::text)\n        ->  Hash\n              ->  Seq Scan on customers c\n                    Filter: (tier = 3)",
+      "advice": "JOIN_ORDER(o c) HASH_JOIN(c) SEQ_SCAN(o c) NO_GATHER(c o)",
+      "hints": "SeqScan(o)\nSeqScan(c)\nHashJoin(o c)\nLeading((o c))\nSet(enable_material off)\nSet(enable_memoize off)\nSet(enable_eager_aggregate off)",
+      "core_queryid_matches": true
+    },
+    "Q7 exists": {
+      "query": "SELECT c.id FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.total > 90)",
+      "queryid": -5198606941544367348,
+      "plan_id": 3594945992326703286,
+      "plan": "Hash Right Semi Join\n  Hash Cond: (o.customer_id = c.id)\n  ->  Seq Scan on orders o\n        Filter: (total > '90'::numeric)\n  ->  Hash\n        ->  Seq Scan on customers c",
+      "advice": "JOIN_ORDER(o c) HASH_JOIN(c) SEQ_SCAN(o c) SEMIJOIN_NON_UNIQUE(o) NO_GATHER(c o)",
+      "hints": "SeqScan(o)\nSeqScan(c)\nHashJoin(o c)\nLeading((o c))\nSet(enable_material off)\nSet(enable_memoize off)\nSet(enable_eager_aggregate off)",
+      "core_queryid_matches": true
+    },
+    "Q8 in subquery": {
+      "query": "SELECT * FROM products WHERE id IN (SELECT product_id FROM order_items WHERE qty > 4)",
+      "queryid": 6663772048808442396,
+      "plan_id": -4694100949361475976,
+      "plan": "Nested Loop\n  ->  Unique\n        ->  Index Scan using items_product on order_items\n              Filter: (qty > 4)\n  ->  Index Scan using products_pkey on products\n        Index Cond: (id = order_items.product_id)",
+      "advice": "JOIN_ORDER(order_items products) NESTED_LOOP_PLAIN(products) INDEX_SCAN(order_items public.items_product products public.products_pkey) SEMIJOIN_UNIQUE(order_items) NO_GATHER(products order_items)",
+      "hints": "IndexScan(order_items items_product)\nIndexScan(products products_pkey)\nNestLoop(order_items products)\nLeading((order_items products))\nSet(enable_material off)\nSet(enable_memoize off)\nSet(enable_eager_aggregate off)",
+      "core_queryid_matches": true
+    },
+    "Q9 top-n": {
+      "query": "SELECT * FROM orders ORDER BY created DESC LIMIT 20",
+      "queryid": -5018815213437770667,
+      "plan_id": -7078454609944008468,
+      "plan": "Limit\n  ->  Index Scan Backward using orders_created on orders",
+      "advice": "INDEX_SCAN(orders public.orders_created) NO_GATHER(orders)",
+      "hints": "IndexScan(orders orders_created)\nSet(enable_material off)\nSet(enable_memoize off)\nSet(enable_eager_aggregate off)",
+      "core_queryid_matches": true
+    },
+    "Q10 cte": {
+      "query": "WITH recent AS MATERIALIZED (SELECT * FROM orders WHERE created > now() - interval '7 days') SELECT c.region, count(*) FROM recent r JOIN customers c ON c.id = r.customer_id GROUP BY c.region",
+      "queryid": -1391817267056762281,
+      "plan_id": 8487307896140367097,
+      "plan": "HashAggregate\n  Group Key: c.region\n  CTE recent\n    ->  Bitmap Heap Scan on orders\n          Recheck Cond: (created > (now() - '7 days'::interval))\n          ->  Bitmap Index Scan on orders_created\n                Index Cond: (created > (now() - '7 days'::interval))\n  ->  Hash Join\n        Hash Cond: (c.id = r.customer_id)\n        ->  Seq Scan on customers c\n        ->  Hash\n              ->  CTE Scan on recent r",
+      "advice": "JOIN_ORDER(c r) HASH_JOIN(r) SEQ_SCAN(c) BITMAP_HEAP_SCAN(orders@recent) NO_GATHER(r c orders@recent)",
+      "hints": "BitmapScan(orders orders_created)\nSeqScan(c)\nHashJoin(c r)\nLeading((c r))\nSet(enable_material off)\nSet(enable_memoize off)\nSet(enable_eager_aggregate off)",
+      "core_queryid_matches": true
+    },
+    "Q11 partitions": {
+      "query": "SELECT kind, count(*) FROM events WHERE at >= '2026-02-01' AND at < '2026-03-01' GROUP BY kind",
+      "queryid": 8346827087857108664,
+      "plan_id": 2943757943441617743,
+      "plan": "HashAggregate\n  Group Key: events.kind\n  ->  Seq Scan on events_02 events\n        Filter: ((at >= '2026-02-01 00:00:00+00'::timestamp with time zone) AND (at < '2026-03-01 00:00:00+00'::timestamp with time zone))",
+      "advice": "SEQ_SCAN(events/public.events_02) PARTITIONWISE(events) NO_GATHER(events events/public.events_02)",
+      "hints": "SeqScan(events)\nSet(enable_material off)\nSet(enable_memoize off)\nSet(enable_eager_aggregate off)",
+      "core_queryid_matches": true
+    },
+    "Q12 self join": {
+      "query": "SELECT count(*) FROM orders a JOIN orders b ON a.customer_id = b.customer_id AND a.id < b.id WHERE a.customer_id < 20",
+      "queryid": 1853137343317650260,
+      "plan_id": 5558353371210183052,
+      "plan": "Aggregate\n  ->  Hash Join\n        Hash Cond: (a.customer_id = b.customer_id)\n        Join Filter: (a.id < b.id)\n        ->  Bitmap Heap Scan on orders a\n              Recheck Cond: (customer_id < 20)\n              ->  Bitmap Index Scan on orders_customer\n                    Index Cond: (customer_id < 20)\n        ->  Hash\n              ->  Seq Scan on orders b",
+      "advice": "JOIN_ORDER(a b) HASH_JOIN(b) SEQ_SCAN(b) BITMAP_HEAP_SCAN(a) NO_GATHER(a b)",
+      "hints": "BitmapScan(a orders_customer)\nSeqScan(b)\nHashJoin(a b)\nLeading((a b))\nSet(enable_material off)\nSet(enable_memoize off)\nSet(enable_eager_aggregate off)",
+      "core_queryid_matches": true
+    }
+  },
+  "results": [
+    {
+      "scenario": "S1 data and statistics changed",
+      "query": "Q1 point lookup",
+      "baseline_plan_id": -4715155919537962346,
+      "unforced_plan_id": -8983638754553642992,
+      "changed": true,
+      "unforced_plan": "Index Scan using orders_customer on orders\n  Index Cond: (customer_id = 42)",
+      "guc": {
+        "combos": 2048,
+        "distinct": 3,
+        "reached": true
+      },
+      "inline": {
+        "ok": true,
+        "plan_id": -4715155919537962346,
+        "same_text": true,
+        "log": "NOTICE:  available indexes for BitmapScan(orders): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_customer)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(orders): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_customer)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:",
+        "text": "Bitmap Heap Scan on orders\n  Recheck Cond: (customer_id = 42)\n  ->  Bitmap Index Scan on orders_customer\n        Index Cond: (customer_id = 42)"
+      },
+      "table": {
+        "ok": true,
+        "plan_id": -4715155919537962346,
+        "log": "NOTICE:  available indexes for BitmapScan(orders): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_customer)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(orders): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_customer)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\ndupli"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": -4715155919537962346,
+        "advice": "BITMAP_HEAP_SCAN(orders) NO_GATHER(orders)",
+        "same_text": false,
+        "feedback": "Bitmap Heap Scan on orders\n  Recheck Cond: (customer_id = 42)\n  ->  Bitmap Index Scan on orders_customer\n        Index Cond: (customer_id = 42)\nSupplied Plan Advice:\n  BITMAP_HEAP_SCAN(orders) /* matched */\n  NO_GATHER(orders) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "BITMAP_HEAP_SCAN(orders)",
+        "generated": "BITMAP_HEAP_SCAN(orders) NO_GATHER(orders)",
+        "feedback": "Bitmap Heap Scan on orders\n  Recheck Cond: (customer_id = 42)\n  ->  Bitmap Index Scan on orders_customer\n        Index Cond: (customer_id = 42)\nSupplied Plan Advice:\n  BITMAP_HEAP_SCAN(orders) /* matched */"
+      }
+    },
+    {
+      "scenario": "S1 data and statistics changed",
+      "query": "Q2 range count",
+      "baseline_plan_id": -6998017940829915856,
+      "unforced_plan_id": -8384416563620997101,
+      "changed": true,
+      "unforced_plan": "Aggregate\n  ->  Index Only Scan using orders_created on orders\n        Index Cond: (created > (now() - '30 days'::interval))",
+      "guc": {
+        "combos": 2048,
+        "distinct": 4,
+        "reached": true
+      },
+      "inline": {
+        "ok": true,
+        "plan_id": -6998017940829915856,
+        "same_text": true,
+        "log": "NOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_created)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_created)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:",
+        "text": "Aggregate\n  ->  Bitmap Heap Scan on orders\n        Recheck Cond: (created > (now() - '30 days'::interval))\n        ->  Bitmap Index Scan on orders_created\n              Index Cond: (created > (now() - '30 days'::interval))"
+      },
+      "table": {
+        "ok": true,
+        "plan_id": -6998017940829915856,
+        "log": "NOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_created)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_created)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplicati"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": -6998017940829915856,
+        "advice": "BITMAP_HEAP_SCAN(orders) NO_GATHER(orders)",
+        "same_text": false,
+        "feedback": "Aggregate\n  ->  Bitmap Heap Scan on orders\n        Recheck Cond: (created > (now() - '30 days'::interval))\n        ->  Bitmap Index Scan on orders_created\n              Index Cond: (created > (now() - '30 days'::interval))\nSupplied Plan Advice:\n  BITMAP_HEAP_SCAN(orders) /* matched */\n  NO_GATHER(orders) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "BITMAP_HEAP_SCAN(orders)",
+        "generated": "BITMAP_HEAP_SCAN(orders) NO_GATHER(orders)",
+        "feedback": "Aggregate\n  ->  Bitmap Heap Scan on orders\n        Recheck Cond: (created > (now() - '30 days'::interval))\n        ->  Bitmap Index Scan on orders_created\n              Index Cond: (created > (now() - '30 days'::interval))\nSupplied Plan Advice:\n  BITMAP_HEAP_SCAN(orders) /* matched */"
+      }
+    },
+    {
+      "scenario": "S1 data and statistics changed",
+      "query": "Q3 join + aggregate",
+      "baseline_plan_id": -7244464752184074413,
+      "unforced_plan_id": -7244464752184074413,
+      "changed": false,
+      "unforced_plan": "GroupAggregate\n  ->  Hash Join\n        Hash Cond: (o.customer_id = c.id)\n        ->  Seq Scan on orders o\n        ->  Hash\n              ->  Seq Scan on customers c\n                    Filter: (region = 'north'::text)",
+      "note": "planner still chooses the baseline plan, nothing to force"
+    },
+    {
+      "scenario": "S1 data and statistics changed",
+      "query": "Q4 3-way join",
+      "baseline_plan_id": -4543662005685647456,
+      "unforced_plan_id": -8837206549106803812,
+      "changed": true,
+      "unforced_plan": "Finalize GroupAggregate\n  Group Key: p.category\n  ->  Sort\n        Sort Key: p.category\n        ->  Merge Join\n              Merge Cond: (p.id = i.product_id)\n              ->  Index Scan using products_pkey on products p\n              ->  Sort\n                    Sort Key: i.product_id\n                    ->  Partial HashAggregate\n                          Group Key: i.product_id\n                          ->  Hash Join\n                                Hash Cond: (i.order_id = o.id)\n                                ->  Seq Scan on order_items i\n                                ->  Hash\n                                      ->  Seq Scan on orders o\n                                            Filter: (status = 'open'::text)",
+      "guc": {
+        "combos": 2048,
+        "distinct": 55,
+        "reached": false
+      },
+      "inline": {
+        "ok": false,
+        "plan_id": -1185043776991299979,
+        "same_text": false,
+        "log": "NOTICE:  available indexes for IndexScan(i): items_product\nNOTICE:  available indexes for IndexScan(o): orders_pkey\nNOTICE:  available indexes for IndexScan(p): products_pkey\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(i items_product)\nIndexScan(o orders_pkey)\nIndexScan(p products_pkey)\nNestLoop(i o)\nNestLoop(i o p)\nLeading(((i o) p))\nSet(enable_eager_aggregate off)\nSet(enable_hashagg off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for IndexScan(i): items_product\nNOTICE:  available indexes for IndexScan(o): orders_pkey\nNOTICE:  available indexes for IndexScan(p): products_pkey\nNOTICE:  pg_hint_plan:\nused hint:\nInd",
+        "text": "GroupAggregate\n  Group Key: p.category\n  ->  Sort\n        Sort Key: p.category\n        ->  Nested Loop\n              ->  Nested Loop\n                    ->  Index Scan using items_product on order_items i\n                    ->  Index Scan using orders_pkey on orders o\n                          Index Cond: (id = i.order_id)\n                          Filter: (status = 'open'::text)\n              ->  Memoize\n                    Cache Key: i.product_id\n                    Cache Mode: logical\n                    ->  Index Scan using products_pkey on products p\n                          Index Cond: (id = i.product_id)"
+      },
+      "table": {
+        "ok": false,
+        "plan_id": -1185043776991299979,
+        "log": "NOTICE:  available indexes for IndexScan(i): items_product\nNOTICE:  available indexes for IndexScan(o): orders_pkey\nNOTICE:  available indexes for IndexScan(p): products_pkey\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(i items_product)\nIndexScan(o orders_pkey)\nIndexScan(p products_pkey)\nNestLoop(i o)\nNestLoop(i o p)\nLeading(((i o) p))\nSet(enable_eager_aggregate off)\nSet(enable_hashagg off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  ava"
+      },
+      "native": {
+        "ok": false,
+        "plan_id": -5205526644257452362,
+        "advice": "JOIN_ORDER(i o p) NESTED_LOOP_PLAIN(o p) INDEX_SCAN(i public.items_product o public.orders_pkey p public.products_pkey) NO_GATHER(i o p)",
+        "same_text": false,
+        "feedback": "uct on order_items i\n                          ->  Index Scan using orders_pkey on orders o\n                                Index Cond: (id = i.order_id)\n                                Filter: (status = 'open'::text)\n              ->  Index Scan using products_pkey on products p\n                    Index Cond: (id = i.product_id)\nSupplied Plan Advice:\n  INDEX_SCAN(i public.items_product) /* matched */\n  INDEX_SCAN(o public.orders_pkey) /* matched */\n  INDEX_SCAN(p public.products_pkey) /* matched */\n  JOIN_ORDER(i o p) /* matched */\n  NESTED_LOOP_PLAIN(o) /* matched */\n  NESTED_LOOP_PLAIN(p) /* matched */\n  NO_GATHER(i) /* matched */\n  NO_GATHER(o) /* matched */\n  NO_GATHER(p) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_hashagg = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "JOIN_ORDER(i o p) NESTED_LOOP_PLAIN(p) NESTED_LOOP_PLAIN(o) INDEX_SCAN(i public.items_product) INDEX_SCAN(o public.orders_pkey) INDEX_SCAN(p public.products_pkey)",
+        "generated": "JOIN_ORDER(i o p) NESTED_LOOP_PLAIN(o p) INDEX_SCAN(i public.items_product o public.orders_pkey p public.products_pkey) NO_GATHER(i o p)",
+        "feedback": "_product on order_items i\n                    ->  Index Scan using orders_pkey on orders o\n                          Index Cond: (id = i.order_id)\n                          Filter: (status = 'open'::text)\n              ->  Index Scan using products_pkey on products p\n                    Index Cond: (id = i.product_id)\nSupplied Plan Advice:\n  INDEX_SCAN(i public.items_product) /* matched */\n  INDEX_SCAN(o public.orders_pkey) /* matched */\n  INDEX_SCAN(p public.products_pkey) /* matched */\n  JOIN_ORDER(i o p) /* matched */\n  NESTED_LOOP_PLAIN(p) /* matched */\n  NESTED_LOOP_PLAIN(o) /* matched */"
+      }
+    },
+    {
+      "scenario": "S1 data and statistics changed",
+      "query": "Q5 4-way join",
+      "baseline_plan_id": -1136085028804831754,
+      "unforced_plan_id": 5147637690159010251,
+      "changed": true,
+      "unforced_plan": "Nested Loop\n  ->  Index Scan using customers_pkey on customers c\n        Index Cond: (id = 7)\n  ->  Nested Loop\n        ->  Nested Loop\n              ->  Index Scan using orders_customer on orders o\n                    Index Cond: (customer_id = 7)\n              ->  Index Scan using items_order on order_items i\n                    Index Cond: (order_id = o.id)\n        ->  Memoize\n              Cache Key: i.product_id\n              Cache Mode: logical\n              ->  Index Scan using products_pkey on products p\n                    Index Cond: (id = i.product_id)\n                    Filter: (category = 'cat3'::text)",
+      "guc": {
+        "combos": 2048,
+        "distinct": 25,
+        "reached": false
+      },
+      "inline": {
+        "ok": false,
+        "plan_id": -5660248152450574943,
+        "same_text": false,
+        "log": "NOTICE:  available indexes for IndexScan(c): customers_pkey\nNOTICE:  available indexes for IndexScan(o): orders_pkey\nNOTICE:  available indexes for IndexScan(i): items_product\nNOTICE:  available indexes for IndexScan(p): products_pkey\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(c customers_pkey)\nIndexScan(i items_product)\nIndexScan(o orders_pkey)\nIndexScan(p products_pkey)\nNestLoop(i o)\nNestLoop(c i o)\nNestLoop(c i o p)\nLeading((((i o) c) p))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for IndexScan(c): customers_pkey\nNOTICE:  available indexes for IndexScan(o): orders_pkey\nNOTICE:  ",
+        "text": "Nested Loop\n  ->  Nested Loop\n        ->  Nested Loop\n              Join Filter: (o.id = i.order_id)\n              ->  Index Scan using items_product on order_items i\n              ->  Materialize\n                    ->  Index Scan using orders_pkey on orders o\n                          Filter: (customer_id = 7)\n        ->  Materialize\n              ->  Index Scan using customers_pkey on customers c\n                    Index Cond: (id = 7)\n  ->  Memoize\n        Cache Key: i.product_id\n        Cache Mode: logical\n        ->  Index Scan using products_pkey on products p\n              Index Cond: (id = i.product_id)\n              Filter: (category = 'cat3'::text)"
+      },
+      "table": {
+        "ok": false,
+        "plan_id": -5660248152450574943,
+        "log": "NOTICE:  available indexes for IndexScan(c): customers_pkey\nNOTICE:  available indexes for IndexScan(o): orders_pkey\nNOTICE:  available indexes for IndexScan(i): items_product\nNOTICE:  available indexes for IndexScan(p): products_pkey\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(c customers_pkey)\nIndexScan(i items_product)\nIndexScan(o orders_pkey)\nIndexScan(p products_pkey)\nNestLoop(i o)\nNestLoop(c i o)\nNestLoop(c i o p)\nLeading((((i o) c) p))\nSet(enable_eager_aggregate off)\nSet(enable_material o"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": -1136085028804831754,
+        "advice": "JOIN_ORDER(i o c p) NESTED_LOOP_PLAIN(o c p) INDEX_SCAN(i public.items_product o public.orders_pkey c public.customers_pkey p public.products_pkey) NO_GATHER(c o i p)",
+        "same_text": false,
+        "feedback": "dex Scan using customers_pkey on customers c\n              Index Cond: (id = 7)\n  ->  Index Scan using products_pkey on products p\n        Index Cond: (id = i.product_id)\n        Filter: (category = 'cat3'::text)\nSupplied Plan Advice:\n  INDEX_SCAN(i public.items_product) /* matched */\n  INDEX_SCAN(o public.orders_pkey) /* matched */\n  INDEX_SCAN(c public.customers_pkey) /* matched */\n  INDEX_SCAN(p public.products_pkey) /* matched */\n  JOIN_ORDER(i o c p) /* matched */\n  NESTED_LOOP_PLAIN(o) /* matched */\n  NESTED_LOOP_PLAIN(c) /* matched */\n  NESTED_LOOP_PLAIN(p) /* matched */\n  NO_GATHER(c) /* matched */\n  NO_GATHER(o) /* matched */\n  NO_GATHER(i) /* matched */\n  NO_GATHER(p) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "JOIN_ORDER(i o c p) NESTED_LOOP_PLAIN(p) NESTED_LOOP_PLAIN(c) NESTED_LOOP_PLAIN(o) INDEX_SCAN(i public.items_product) INDEX_SCAN(o public.orders_pkey) INDEX_SCAN(c public.customers_pkey) INDEX_SCAN(p public.products_pkey)",
+        "generated": "JOIN_ORDER(i o c p) NESTED_LOOP_PLAIN(o c p) INDEX_SCAN(i public.items_product o public.orders_pkey c public.customers_pkey p public.products_pkey) NO_GATHER(c o i p)",
+        "feedback": ")\n        ->  Index Scan using customers_pkey on customers c\n              Index Cond: (id = 7)\n  ->  Index Scan using products_pkey on products p\n        Index Cond: (id = i.product_id)\n        Filter: (category = 'cat3'::text)\nSupplied Plan Advice:\n  INDEX_SCAN(i public.items_product) /* matched */\n  INDEX_SCAN(o public.orders_pkey) /* matched */\n  INDEX_SCAN(c public.customers_pkey) /* matched */\n  INDEX_SCAN(p public.products_pkey) /* matched */\n  JOIN_ORDER(i o c p) /* matched */\n  NESTED_LOOP_PLAIN(p) /* matched */\n  NESTED_LOOP_PLAIN(c) /* matched */\n  NESTED_LOOP_PLAIN(o) /* matched */"
+      }
+    },
+    {
+      "scenario": "S1 data and statistics changed",
+      "query": "Q6 left join",
+      "baseline_plan_id": 1255821404957977727,
+      "unforced_plan_id": 1255821404957977727,
+      "changed": false,
+      "unforced_plan": "HashAggregate\n  Group Key: c.id\n  ->  Hash Right Join\n        Hash Cond: (o.customer_id = c.id)\n        ->  Seq Scan on orders o\n              Filter: (status = 'open'::text)\n        ->  Hash\n              ->  Seq Scan on customers c\n                    Filter: (tier = 3)",
+      "note": "planner still chooses the baseline plan, nothing to force"
+    },
+    {
+      "scenario": "S1 data and statistics changed",
+      "query": "Q7 exists",
+      "baseline_plan_id": 3594945992326703286,
+      "unforced_plan_id": -7725463843654286103,
+      "changed": true,
+      "unforced_plan": "Nested Loop Semi Join\n  ->  Seq Scan on customers c\n  ->  Index Scan using orders_customer on orders o\n        Index Cond: (customer_id = c.id)\n        Filter: (total > '90'::numeric)",
+      "guc": {
+        "combos": 2048,
+        "distinct": 19,
+        "reached": true
+      },
+      "inline": {
+        "ok": false,
+        "plan_id": 3592092454275348206,
+        "same_text": false,
+        "log": "NOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nSeqScan(o)\nHashJoin(c o)\nLeading((o c))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nSeqScan(o)\nHashJoin(c o)\nLeading((o c))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:",
+        "text": "Hash Join\n  Hash Cond: (o.customer_id = c.id)\n  ->  HashAggregate\n        Group Key: o.customer_id\n        ->  Seq Scan on orders o\n              Filter: (total > '90'::numeric)\n  ->  Hash\n        ->  Seq Scan on customers c"
+      },
+      "table": {
+        "ok": false,
+        "plan_id": 3592092454275348206,
+        "log": "NOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nSeqScan(o)\nHashJoin(c o)\nLeading((o c))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nSeqScan(o)\nHashJoin(c o)\nLeading((o c))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": 3594945992326703286,
+        "advice": "JOIN_ORDER(o c) HASH_JOIN(c) SEQ_SCAN(o c) SEMIJOIN_NON_UNIQUE(o) NO_GATHER(c o)",
+        "same_text": false,
+        "feedback": "Hash Right Semi Join\n  Hash Cond: (o.customer_id = c.id)\n  ->  Seq Scan on orders o\n        Filter: (total > '90'::numeric)\n  ->  Hash\n        ->  Seq Scan on customers c\nSupplied Plan Advice:\n  SEQ_SCAN(o) /* matched */\n  SEQ_SCAN(c) /* matched */\n  JOIN_ORDER(o c) /* matched */\n  HASH_JOIN(c) /* matched */\n  SEMIJOIN_NON_UNIQUE(o) /* matched */\n  NO_GATHER(c) /* matched */\n  NO_GATHER(o) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "JOIN_ORDER(o c) HASH_JOIN(c) SEMIJOIN_NON_UNIQUE(o) SEQ_SCAN(o) SEQ_SCAN(c)",
+        "generated": "JOIN_ORDER(o c) HASH_JOIN(c) SEQ_SCAN(o c) SEMIJOIN_NON_UNIQUE(o) NO_GATHER(c o)",
+        "feedback": "Hash Right Semi Join\n  Hash Cond: (o.customer_id = c.id)\n  ->  Seq Scan on orders o\n        Filter: (total > '90'::numeric)\n  ->  Hash\n        ->  Seq Scan on customers c\nSupplied Plan Advice:\n  SEQ_SCAN(o) /* matched */\n  SEQ_SCAN(c) /* matched */\n  JOIN_ORDER(o c) /* matched */\n  HASH_JOIN(c) /* matched */\n  SEMIJOIN_NON_UNIQUE(o) /* matched */"
+      }
+    },
+    {
+      "scenario": "S1 data and statistics changed",
+      "query": "Q8 in subquery",
+      "baseline_plan_id": -4694100949361475976,
+      "unforced_plan_id": -1838658537736295552,
+      "changed": true,
+      "unforced_plan": "Nested Loop Semi Join\n  ->  Seq Scan on products\n  ->  Index Scan using items_product on order_items\n        Index Cond: (product_id = products.id)\n        Filter: (qty > 4)",
+      "guc": {
+        "combos": 2048,
+        "distinct": 18,
+        "reached": false
+      },
+      "inline": {
+        "ok": true,
+        "plan_id": -4694100949361475976,
+        "same_text": true,
+        "log": "NOTICE:  available indexes for IndexScan(products): products_pkey\nNOTICE:  available indexes for IndexScan(order_items): items_product\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(order_items items_product)\nIndexScan(products products_pkey)\nNestLoop(order_items products)\nLeading((order_items products))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for IndexScan(products): products_pkey\nNOTICE:  available indexes for IndexScan(order_items): items_product\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(order_items items_product)\nIndexScan(products products_pkey)\nNestLoop(order_items products)",
+        "text": "Nested Loop\n  ->  Unique\n        ->  Index Scan using items_product on order_items\n              Filter: (qty > 4)\n  ->  Index Scan using products_pkey on products\n        Index Cond: (id = order_items.product_id)"
+      },
+      "table": {
+        "ok": true,
+        "plan_id": -4694100949361475976,
+        "log": "NOTICE:  available indexes for IndexScan(products): products_pkey\nNOTICE:  available indexes for IndexScan(order_items): items_product\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(order_items items_product)\nIndexScan(products products_pkey)\nNestLoop(order_items products)\nLeading((order_items products))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for IndexScan(products): products_pkey\nNOTI"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": -4694100949361475976,
+        "advice": "JOIN_ORDER(order_items products) NESTED_LOOP_PLAIN(products) INDEX_SCAN(order_items public.items_product products public.products_pkey) SEMIJOIN_UNIQUE(order_items) NO_GATHER(products order_items)",
+        "same_text": false,
+        "feedback": "Nested Loop\n  ->  Unique\n        ->  Index Scan using items_product on order_items\n              Filter: (qty > 4)\n  ->  Index Scan using products_pkey on products\n        Index Cond: (id = order_items.product_id)\nSupplied Plan Advice:\n  INDEX_SCAN(order_items public.items_product) /* matched */\n  INDEX_SCAN(products public.products_pkey) /* matched */\n  JOIN_ORDER(order_items products) /* matched */\n  NESTED_LOOP_PLAIN(products) /* matched */\n  SEMIJOIN_UNIQUE(order_items) /* matched */\n  NO_GATHER(products) /* matched */\n  NO_GATHER(order_items) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "JOIN_ORDER(order_items products) NESTED_LOOP_PLAIN(products) SEMIJOIN_UNIQUE(order_items) INDEX_SCAN(order_items public.items_product) INDEX_SCAN(products public.products_pkey)",
+        "generated": "JOIN_ORDER(order_items products) NESTED_LOOP_PLAIN(products) INDEX_SCAN(order_items public.items_product products public.products_pkey) SEMIJOIN_UNIQUE(order_items) NO_GATHER(products order_items)",
+        "feedback": "Nested Loop\n  ->  Unique\n        ->  Index Scan using items_product on order_items\n              Filter: (qty > 4)\n  ->  Index Scan using products_pkey on products\n        Index Cond: (id = order_items.product_id)\nSupplied Plan Advice:\n  INDEX_SCAN(order_items public.items_product) /* matched */\n  INDEX_SCAN(products public.products_pkey) /* matched */\n  JOIN_ORDER(order_items products) /* matched */\n  NESTED_LOOP_PLAIN(products) /* matched */\n  SEMIJOIN_UNIQUE(order_items) /* matched */"
+      }
+    },
+    {
+      "scenario": "S1 data and statistics changed",
+      "query": "Q9 top-n",
+      "baseline_plan_id": -7078454609944008468,
+      "unforced_plan_id": -7078454609944008468,
+      "changed": false,
+      "unforced_plan": "Limit\n  ->  Index Scan Backward using orders_created on orders",
+      "note": "planner still chooses the baseline plan, nothing to force"
+    },
+    {
+      "scenario": "S1 data and statistics changed",
+      "query": "Q10 cte",
+      "baseline_plan_id": 8487307896140367097,
+      "unforced_plan_id": 8818960402734837262,
+      "changed": true,
+      "unforced_plan": "HashAggregate\n  Group Key: c.region\n  CTE recent\n    ->  Bitmap Heap Scan on orders\n          Recheck Cond: (created > (now() - '7 days'::interval))\n          ->  Bitmap Index Scan on orders_created\n                Index Cond: (created > (now() - '7 days'::interval))\n  ->  Hash Join\n        Hash Cond: (r.customer_id = c.id)\n        ->  CTE Scan on recent r\n        ->  Hash\n              ->  Seq Scan on customers c",
+      "guc": {
+        "combos": 2048,
+        "distinct": 38,
+        "reached": false
+      },
+      "inline": {
+        "ok": true,
+        "plan_id": 8487307896140367097,
+        "same_text": true,
+        "log": "NOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nBitmapScan(orders orders_created)\nHashJoin(c r)\nLeading((c r))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nBitmapScan(orders orders_created)\nHashJoin(c r)\nLeading((c r))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:",
+        "text": "HashAggregate\n  Group Key: c.region\n  CTE recent\n    ->  Bitmap Heap Scan on orders\n          Recheck Cond: (created > (now() - '7 days'::interval))\n          ->  Bitmap Index Scan on orders_created\n                Index Cond: (created > (now() - '7 days'::interval))\n  ->  Hash Join\n        Hash Cond: (c.id = r.customer_id)\n        ->  Seq Scan on customers c\n        ->  Hash\n              ->  CTE Scan on recent r"
+      },
+      "table": {
+        "ok": true,
+        "plan_id": 8487307896140367097,
+        "log": "NOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nBitmapScan(orders orders_created)\nHashJoin(c r)\nLeading((c r))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nBitmapScan(orders orders_created)\nHashJoin(c r)\nLeading((c r))\nSet(enable_eager_aggregat"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": 8487307896140367097,
+        "advice": "JOIN_ORDER(c r) HASH_JOIN(r) SEQ_SCAN(c) BITMAP_HEAP_SCAN(orders@recent) NO_GATHER(r c orders@recent)",
+        "same_text": false,
+        "feedback": "HashAggregate\n  Group Key: c.region\n  CTE recent\n    ->  Bitmap Heap Scan on orders\n          Recheck Cond: (created > (now() - '7 days'::interval))\n          ->  Bitmap Index Scan on orders_created\n                Index Cond: (created > (now() - '7 days'::interval))\n  ->  Hash Join\n        Hash Cond: (c.id = r.customer_id)\n        ->  Seq Scan on customers c\n        ->  Hash\n              ->  CTE Scan on recent r\nSupplied Plan Advice:\n  SEQ_SCAN(c) /* matched */\n  BITMAP_HEAP_SCAN(orders@recent) /* matched */\n  JOIN_ORDER(c r) /* matched */\n  HASH_JOIN(r) /* matched */\n  NO_GATHER(r) /* matched */\n  NO_GATHER(c) /* matched */\n  NO_GATHER(orders@recent) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "JOIN_ORDER(c r) HASH_JOIN(r) BITMAP_HEAP_SCAN(orders) SEQ_SCAN(c)",
+        "generated": "JOIN_ORDER(c r) HASH_JOIN(r) SEQ_SCAN(c) BITMAP_HEAP_SCAN(orders@recent) NO_GATHER(r c orders@recent)",
+        "feedback": "HashAggregate\n  Group Key: c.region\n  CTE recent\n    ->  Bitmap Heap Scan on orders\n          Recheck Cond: (created > (now() - '7 days'::interval))\n          ->  Bitmap Index Scan on orders_created\n                Index Cond: (created > (now() - '7 days'::interval))\n  ->  Hash Join\n        Hash Cond: (c.id = r.customer_id)\n        ->  Seq Scan on customers c\n        ->  Hash\n              ->  CTE Scan on recent r\nSupplied Plan Advice:\n  BITMAP_HEAP_SCAN(orders) /* not matched */\n  SEQ_SCAN(c) /* matched */\n  JOIN_ORDER(c r) /* matched */\n  HASH_JOIN(r) /* matched */"
+      }
+    },
+    {
+      "scenario": "S1 data and statistics changed",
+      "query": "Q11 partitions",
+      "baseline_plan_id": 2943757943441617743,
+      "unforced_plan_id": 2943757943441617743,
+      "changed": false,
+      "unforced_plan": "HashAggregate\n  Group Key: events.kind\n  ->  Seq Scan on events_02 events\n        Filter: ((at >= '2026-02-01 00:00:00+00'::timestamp with time zone) AND (at < '2026-03-01 00:00:00+00'::timestamp with time zone))",
+      "note": "planner still chooses the baseline plan, nothing to force"
+    },
+    {
+      "scenario": "S1 data and statistics changed",
+      "query": "Q12 self join",
+      "baseline_plan_id": 5558353371210183052,
+      "unforced_plan_id": -4931363785321274379,
+      "changed": true,
+      "unforced_plan": "Aggregate\n  ->  Nested Loop\n        ->  Seq Scan on orders a\n              Filter: (customer_id < 20)\n        ->  Index Scan using orders_customer on orders b\n              Index Cond: (customer_id = a.customer_id)\n              Filter: (a.id < id)",
+      "guc": {
+        "combos": 2048,
+        "distinct": 14,
+        "reached": false
+      },
+      "inline": {
+        "ok": true,
+        "plan_id": 5558353371210183052,
+        "same_text": true,
+        "log": "NOTICE:  available indexes for BitmapScan(a): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(a orders_customer)\nSeqScan(b)\nHashJoin(a b)\nLeading((a b))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nERROR:  canceling statement due to statement timeout\nNOTICE:  available indexes for BitmapScan(a): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(a orders_customer)\nSeqScan(b)\nHashJoin(a b)\nLeading((a b))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:",
+        "text": "Aggregate\n  ->  Hash Join\n        Hash Cond: (a.customer_id = b.customer_id)\n        Join Filter: (a.id < b.id)\n        ->  Bitmap Heap Scan on orders a\n              Recheck Cond: (customer_id < 20)\n              ->  Bitmap Index Scan on orders_customer\n                    Index Cond: (customer_id < 20)\n        ->  Hash\n              ->  Seq Scan on orders b"
+      },
+      "table": {
+        "ok": true,
+        "plan_id": 5558353371210183052,
+        "log": "NOTICE:  available indexes for BitmapScan(a): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(a orders_customer)\nSeqScan(b)\nHashJoin(a b)\nLeading((a b))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(a): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(a orders_customer)\nSeqScan(b)\nHashJoin(a b)\nLeading((a b))\nSet(enable_eager_aggregate off)\nSet(enabl"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": 5558353371210183052,
+        "advice": "JOIN_ORDER(a b) HASH_JOIN(b) SEQ_SCAN(b) BITMAP_HEAP_SCAN(a) NO_GATHER(a b)",
+        "same_text": false,
+        "feedback": "Aggregate\n  ->  Hash Join\n        Hash Cond: (a.customer_id = b.customer_id)\n        Join Filter: (a.id < b.id)\n        ->  Bitmap Heap Scan on orders a\n              Recheck Cond: (customer_id < 20)\n              ->  Bitmap Index Scan on orders_customer\n                    Index Cond: (customer_id < 20)\n        ->  Hash\n              ->  Seq Scan on orders b\nSupplied Plan Advice:\n  SEQ_SCAN(b) /* matched */\n  BITMAP_HEAP_SCAN(a) /* matched */\n  JOIN_ORDER(a b) /* matched */\n  HASH_JOIN(b) /* matched */\n  NO_GATHER(a) /* matched */\n  NO_GATHER(b) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "JOIN_ORDER(a b) HASH_JOIN(b) BITMAP_HEAP_SCAN(a) SEQ_SCAN(b)",
+        "generated": "JOIN_ORDER(a b) HASH_JOIN(b) SEQ_SCAN(b) BITMAP_HEAP_SCAN(a) NO_GATHER(a b)",
+        "feedback": "Aggregate\n  ->  Hash Join\n        Hash Cond: (a.customer_id = b.customer_id)\n        Join Filter: (a.id < b.id)\n        ->  Bitmap Heap Scan on orders a\n              Recheck Cond: (customer_id < 20)\n              ->  Bitmap Index Scan on orders_customer\n                    Index Cond: (customer_id < 20)\n        ->  Hash\n              ->  Seq Scan on orders b\nSupplied Plan Advice:\n  BITMAP_HEAP_SCAN(a) /* matched */\n  SEQ_SCAN(b) /* matched */\n  JOIN_ORDER(a b) /* matched */\n  HASH_JOIN(b) /* matched */"
+      }
+    },
+    {
+      "scenario": "S2 S1 plus cost settings",
+      "query": "Q1 point lookup",
+      "baseline_plan_id": -4715155919537962346,
+      "unforced_plan_id": -8983638754553642992,
+      "changed": true,
+      "unforced_plan": "Index Scan using orders_customer on orders\n  Index Cond: (customer_id = 42)",
+      "guc": {
+        "combos": 2048,
+        "distinct": 3,
+        "reached": true
+      },
+      "inline": {
+        "ok": true,
+        "plan_id": -4715155919537962346,
+        "same_text": true,
+        "log": "NOTICE:  available indexes for BitmapScan(orders): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_customer)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(orders): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_customer)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:",
+        "text": "Bitmap Heap Scan on orders\n  Recheck Cond: (customer_id = 42)\n  ->  Bitmap Index Scan on orders_customer\n        Index Cond: (customer_id = 42)"
+      },
+      "table": {
+        "ok": true,
+        "plan_id": -4715155919537962346,
+        "log": "NOTICE:  available indexes for BitmapScan(orders): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_customer)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(orders): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_customer)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\ndupli"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": -4715155919537962346,
+        "advice": "BITMAP_HEAP_SCAN(orders) NO_GATHER(orders)",
+        "same_text": false,
+        "feedback": "Bitmap Heap Scan on orders\n  Recheck Cond: (customer_id = 42)\n  ->  Bitmap Index Scan on orders_customer\n        Index Cond: (customer_id = 42)\nSupplied Plan Advice:\n  BITMAP_HEAP_SCAN(orders) /* matched */\n  NO_GATHER(orders) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "BITMAP_HEAP_SCAN(orders)",
+        "generated": "BITMAP_HEAP_SCAN(orders) NO_GATHER(orders)",
+        "feedback": "Bitmap Heap Scan on orders\n  Recheck Cond: (customer_id = 42)\n  ->  Bitmap Index Scan on orders_customer\n        Index Cond: (customer_id = 42)\nSupplied Plan Advice:\n  BITMAP_HEAP_SCAN(orders) /* matched */"
+      }
+    },
+    {
+      "scenario": "S2 S1 plus cost settings",
+      "query": "Q2 range count",
+      "baseline_plan_id": -6998017940829915856,
+      "unforced_plan_id": 6749840796262459591,
+      "changed": true,
+      "unforced_plan": "Aggregate\n  ->  Seq Scan on orders\n        Filter: (created > (now() - '30 days'::interval))",
+      "guc": {
+        "combos": 2048,
+        "distinct": 4,
+        "reached": true
+      },
+      "inline": {
+        "ok": true,
+        "plan_id": -6998017940829915856,
+        "same_text": true,
+        "log": "NOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_created)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_created)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:",
+        "text": "Aggregate\n  ->  Bitmap Heap Scan on orders\n        Recheck Cond: (created > (now() - '30 days'::interval))\n        ->  Bitmap Index Scan on orders_created\n              Index Cond: (created > (now() - '30 days'::interval))"
+      },
+      "table": {
+        "ok": true,
+        "plan_id": -6998017940829915856,
+        "log": "NOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_created)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(orders orders_created)\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplicati"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": -6998017940829915856,
+        "advice": "BITMAP_HEAP_SCAN(orders) NO_GATHER(orders)",
+        "same_text": false,
+        "feedback": "Aggregate\n  ->  Bitmap Heap Scan on orders\n        Recheck Cond: (created > (now() - '30 days'::interval))\n        ->  Bitmap Index Scan on orders_created\n              Index Cond: (created > (now() - '30 days'::interval))\nSupplied Plan Advice:\n  BITMAP_HEAP_SCAN(orders) /* matched */\n  NO_GATHER(orders) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "BITMAP_HEAP_SCAN(orders)",
+        "generated": "BITMAP_HEAP_SCAN(orders) NO_GATHER(orders)",
+        "feedback": "Aggregate\n  ->  Bitmap Heap Scan on orders\n        Recheck Cond: (created > (now() - '30 days'::interval))\n        ->  Bitmap Index Scan on orders_created\n              Index Cond: (created > (now() - '30 days'::interval))\nSupplied Plan Advice:\n  BITMAP_HEAP_SCAN(orders) /* matched */"
+      }
+    },
+    {
+      "scenario": "S2 S1 plus cost settings",
+      "query": "Q3 join + aggregate",
+      "baseline_plan_id": -7244464752184074413,
+      "unforced_plan_id": -7244464752184074413,
+      "changed": false,
+      "unforced_plan": "GroupAggregate\n  ->  Hash Join\n        Hash Cond: (o.customer_id = c.id)\n        ->  Seq Scan on orders o\n        ->  Hash\n              ->  Seq Scan on customers c\n                    Filter: (region = 'north'::text)",
+      "note": "planner still chooses the baseline plan, nothing to force"
+    },
+    {
+      "scenario": "S2 S1 plus cost settings",
+      "query": "Q4 3-way join",
+      "baseline_plan_id": -4543662005685647456,
+      "unforced_plan_id": -379232148752318660,
+      "changed": true,
+      "unforced_plan": "Finalize GroupAggregate\n  Group Key: p.category\n  ->  Sort\n        Sort Key: p.category\n        ->  Hash Join\n              Hash Cond: (p.id = i.product_id)\n              ->  Seq Scan on products p\n              ->  Hash\n                    ->  Partial HashAggregate\n                          Group Key: i.product_id\n                          ->  Hash Join\n                                Hash Cond: (i.order_id = o.id)\n                                ->  Seq Scan on order_items i\n                                ->  Hash\n                                      ->  Seq Scan on orders o\n                                            Filter: (status = 'open'::text)",
+      "guc": {
+        "combos": 2048,
+        "distinct": 67,
+        "reached": false
+      },
+      "inline": {
+        "ok": false,
+        "plan_id": -1185043776991299979,
+        "same_text": false,
+        "log": "NOTICE:  available indexes for IndexScan(i): items_product\nNOTICE:  available indexes for IndexScan(o): orders_pkey\nNOTICE:  available indexes for IndexScan(p): products_pkey\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(i items_product)\nIndexScan(o orders_pkey)\nIndexScan(p products_pkey)\nNestLoop(i o)\nNestLoop(i o p)\nLeading(((i o) p))\nSet(enable_eager_aggregate off)\nSet(enable_hashagg off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for IndexScan(i): items_product\nNOTICE:  available indexes for IndexScan(o): orders_pkey\nNOTICE:  available indexes for IndexScan(p): products_pkey\nNOTICE:  pg_hint_plan:\nused hint:\nInd",
+        "text": "GroupAggregate\n  Group Key: p.category\n  ->  Sort\n        Sort Key: p.category\n        ->  Nested Loop\n              ->  Nested Loop\n                    ->  Index Scan using items_product on order_items i\n                    ->  Index Scan using orders_pkey on orders o\n                          Index Cond: (id = i.order_id)\n                          Filter: (status = 'open'::text)\n              ->  Memoize\n                    Cache Key: i.product_id\n                    Cache Mode: logical\n                    ->  Index Scan using products_pkey on products p\n                          Index Cond: (id = i.product_id)"
+      },
+      "table": {
+        "ok": false,
+        "plan_id": -1185043776991299979,
+        "log": "NOTICE:  available indexes for IndexScan(i): items_product\nNOTICE:  available indexes for IndexScan(o): orders_pkey\nNOTICE:  available indexes for IndexScan(p): products_pkey\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(i items_product)\nIndexScan(o orders_pkey)\nIndexScan(p products_pkey)\nNestLoop(i o)\nNestLoop(i o p)\nLeading(((i o) p))\nSet(enable_eager_aggregate off)\nSet(enable_hashagg off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  ava"
+      },
+      "native": {
+        "ok": false,
+        "plan_id": -5205526644257452362,
+        "advice": "JOIN_ORDER(i o p) NESTED_LOOP_PLAIN(o p) INDEX_SCAN(i public.items_product o public.orders_pkey p public.products_pkey) NO_GATHER(i o p)",
+        "same_text": false,
+        "feedback": "uct on order_items i\n                          ->  Index Scan using orders_pkey on orders o\n                                Index Cond: (id = i.order_id)\n                                Filter: (status = 'open'::text)\n              ->  Index Scan using products_pkey on products p\n                    Index Cond: (id = i.product_id)\nSupplied Plan Advice:\n  INDEX_SCAN(i public.items_product) /* matched */\n  INDEX_SCAN(o public.orders_pkey) /* matched */\n  INDEX_SCAN(p public.products_pkey) /* matched */\n  JOIN_ORDER(i o p) /* matched */\n  NESTED_LOOP_PLAIN(o) /* matched */\n  NESTED_LOOP_PLAIN(p) /* matched */\n  NO_GATHER(i) /* matched */\n  NO_GATHER(o) /* matched */\n  NO_GATHER(p) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_hashagg = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "JOIN_ORDER(i o p) NESTED_LOOP_PLAIN(p) NESTED_LOOP_PLAIN(o) INDEX_SCAN(i public.items_product) INDEX_SCAN(o public.orders_pkey) INDEX_SCAN(p public.products_pkey)",
+        "generated": "JOIN_ORDER(i o p) NESTED_LOOP_PLAIN(o p) INDEX_SCAN(i public.items_product o public.orders_pkey p public.products_pkey) NO_GATHER(i o p)",
+        "feedback": "_product on order_items i\n                    ->  Index Scan using orders_pkey on orders o\n                          Index Cond: (id = i.order_id)\n                          Filter: (status = 'open'::text)\n              ->  Index Scan using products_pkey on products p\n                    Index Cond: (id = i.product_id)\nSupplied Plan Advice:\n  INDEX_SCAN(i public.items_product) /* matched */\n  INDEX_SCAN(o public.orders_pkey) /* matched */\n  INDEX_SCAN(p public.products_pkey) /* matched */\n  JOIN_ORDER(i o p) /* matched */\n  NESTED_LOOP_PLAIN(p) /* matched */\n  NESTED_LOOP_PLAIN(o) /* matched */"
+      }
+    },
+    {
+      "scenario": "S2 S1 plus cost settings",
+      "query": "Q5 4-way join",
+      "baseline_plan_id": -1136085028804831754,
+      "unforced_plan_id": -619243582553205959,
+      "changed": true,
+      "unforced_plan": "Nested Loop\n  ->  Seq Scan on customers c\n        Filter: (id = 7)\n  ->  Hash Join\n        Hash Cond: (i.product_id = p.id)\n        ->  Nested Loop\n              ->  Index Scan using orders_customer on orders o\n                    Index Cond: (customer_id = 7)\n              ->  Index Scan using items_order on order_items i\n                    Index Cond: (order_id = o.id)\n        ->  Hash\n              ->  Seq Scan on products p\n                    Filter: (category = 'cat3'::text)",
+      "guc": {
+        "combos": 2048,
+        "distinct": 29,
+        "reached": false
+      },
+      "inline": {
+        "ok": false,
+        "plan_id": -5660248152450574943,
+        "same_text": false,
+        "log": "NOTICE:  available indexes for IndexScan(c): customers_pkey\nNOTICE:  available indexes for IndexScan(o): orders_pkey\nNOTICE:  available indexes for IndexScan(i): items_product\nNOTICE:  available indexes for IndexScan(p): products_pkey\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(c customers_pkey)\nIndexScan(i items_product)\nIndexScan(o orders_pkey)\nIndexScan(p products_pkey)\nNestLoop(i o)\nNestLoop(c i o)\nNestLoop(c i o p)\nLeading((((i o) c) p))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for IndexScan(c): customers_pkey\nNOTICE:  available indexes for IndexScan(o): orders_pkey\nNOTICE:  ",
+        "text": "Nested Loop\n  ->  Nested Loop\n        ->  Nested Loop\n              Join Filter: (o.id = i.order_id)\n              ->  Index Scan using items_product on order_items i\n              ->  Materialize\n                    ->  Index Scan using orders_pkey on orders o\n                          Filter: (customer_id = 7)\n        ->  Materialize\n              ->  Index Scan using customers_pkey on customers c\n                    Index Cond: (id = 7)\n  ->  Memoize\n        Cache Key: i.product_id\n        Cache Mode: logical\n        ->  Index Scan using products_pkey on products p\n              Index Cond: (id = i.product_id)\n              Filter: (category = 'cat3'::text)"
+      },
+      "table": {
+        "ok": false,
+        "plan_id": -5660248152450574943,
+        "log": "NOTICE:  available indexes for IndexScan(c): customers_pkey\nNOTICE:  available indexes for IndexScan(o): orders_pkey\nNOTICE:  available indexes for IndexScan(i): items_product\nNOTICE:  available indexes for IndexScan(p): products_pkey\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(c customers_pkey)\nIndexScan(i items_product)\nIndexScan(o orders_pkey)\nIndexScan(p products_pkey)\nNestLoop(i o)\nNestLoop(c i o)\nNestLoop(c i o p)\nLeading((((i o) c) p))\nSet(enable_eager_aggregate off)\nSet(enable_material o"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": -1136085028804831754,
+        "advice": "JOIN_ORDER(i o c p) NESTED_LOOP_PLAIN(o c p) INDEX_SCAN(i public.items_product o public.orders_pkey c public.customers_pkey p public.products_pkey) NO_GATHER(c o i p)",
+        "same_text": false,
+        "feedback": "dex Scan using customers_pkey on customers c\n              Index Cond: (id = 7)\n  ->  Index Scan using products_pkey on products p\n        Index Cond: (id = i.product_id)\n        Filter: (category = 'cat3'::text)\nSupplied Plan Advice:\n  INDEX_SCAN(i public.items_product) /* matched */\n  INDEX_SCAN(o public.orders_pkey) /* matched */\n  INDEX_SCAN(c public.customers_pkey) /* matched */\n  INDEX_SCAN(p public.products_pkey) /* matched */\n  JOIN_ORDER(i o c p) /* matched */\n  NESTED_LOOP_PLAIN(o) /* matched */\n  NESTED_LOOP_PLAIN(c) /* matched */\n  NESTED_LOOP_PLAIN(p) /* matched */\n  NO_GATHER(c) /* matched */\n  NO_GATHER(o) /* matched */\n  NO_GATHER(i) /* matched */\n  NO_GATHER(p) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "JOIN_ORDER(i o c p) NESTED_LOOP_PLAIN(p) NESTED_LOOP_PLAIN(c) NESTED_LOOP_PLAIN(o) INDEX_SCAN(i public.items_product) INDEX_SCAN(o public.orders_pkey) INDEX_SCAN(c public.customers_pkey) INDEX_SCAN(p public.products_pkey)",
+        "generated": "JOIN_ORDER(i o c p) NESTED_LOOP_PLAIN(o c p) INDEX_SCAN(i public.items_product o public.orders_pkey c public.customers_pkey p public.products_pkey) NO_GATHER(c o i p)",
+        "feedback": ")\n        ->  Index Scan using customers_pkey on customers c\n              Index Cond: (id = 7)\n  ->  Index Scan using products_pkey on products p\n        Index Cond: (id = i.product_id)\n        Filter: (category = 'cat3'::text)\nSupplied Plan Advice:\n  INDEX_SCAN(i public.items_product) /* matched */\n  INDEX_SCAN(o public.orders_pkey) /* matched */\n  INDEX_SCAN(c public.customers_pkey) /* matched */\n  INDEX_SCAN(p public.products_pkey) /* matched */\n  JOIN_ORDER(i o c p) /* matched */\n  NESTED_LOOP_PLAIN(p) /* matched */\n  NESTED_LOOP_PLAIN(c) /* matched */\n  NESTED_LOOP_PLAIN(o) /* matched */"
+      }
+    },
+    {
+      "scenario": "S2 S1 plus cost settings",
+      "query": "Q6 left join",
+      "baseline_plan_id": 1255821404957977727,
+      "unforced_plan_id": 1255821404957977727,
+      "changed": false,
+      "unforced_plan": "HashAggregate\n  Group Key: c.id\n  ->  Hash Right Join\n        Hash Cond: (o.customer_id = c.id)\n        ->  Seq Scan on orders o\n              Filter: (status = 'open'::text)\n        ->  Hash\n              ->  Seq Scan on customers c\n                    Filter: (tier = 3)",
+      "note": "planner still chooses the baseline plan, nothing to force"
+    },
+    {
+      "scenario": "S2 S1 plus cost settings",
+      "query": "Q7 exists",
+      "baseline_plan_id": 3594945992326703286,
+      "unforced_plan_id": -1697258168199108168,
+      "changed": true,
+      "unforced_plan": "Hash Join\n  Hash Cond: (c.id = o.customer_id)\n  ->  Seq Scan on customers c\n  ->  Hash\n        ->  HashAggregate\n              Group Key: o.customer_id\n              ->  Seq Scan on orders o\n                    Filter: (total > '90'::numeric)",
+      "guc": {
+        "combos": 2048,
+        "distinct": 22,
+        "reached": true
+      },
+      "inline": {
+        "ok": false,
+        "plan_id": 3592092454275348206,
+        "same_text": false,
+        "log": "NOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nSeqScan(o)\nHashJoin(c o)\nLeading((o c))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nSeqScan(o)\nHashJoin(c o)\nLeading((o c))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:",
+        "text": "Hash Join\n  Hash Cond: (o.customer_id = c.id)\n  ->  HashAggregate\n        Group Key: o.customer_id\n        ->  Seq Scan on orders o\n              Filter: (total > '90'::numeric)\n  ->  Hash\n        ->  Seq Scan on customers c"
+      },
+      "table": {
+        "ok": false,
+        "plan_id": 3592092454275348206,
+        "log": "NOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nSeqScan(o)\nHashJoin(c o)\nLeading((o c))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nSeqScan(o)\nHashJoin(c o)\nLeading((o c))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": 3594945992326703286,
+        "advice": "JOIN_ORDER(o c) HASH_JOIN(c) SEQ_SCAN(o c) SEMIJOIN_NON_UNIQUE(o) NO_GATHER(c o)",
+        "same_text": false,
+        "feedback": "Hash Right Semi Join\n  Hash Cond: (o.customer_id = c.id)\n  ->  Seq Scan on orders o\n        Filter: (total > '90'::numeric)\n  ->  Hash\n        ->  Seq Scan on customers c\nSupplied Plan Advice:\n  SEQ_SCAN(o) /* matched */\n  SEQ_SCAN(c) /* matched */\n  JOIN_ORDER(o c) /* matched */\n  HASH_JOIN(c) /* matched */\n  SEMIJOIN_NON_UNIQUE(o) /* matched */\n  NO_GATHER(c) /* matched */\n  NO_GATHER(o) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "JOIN_ORDER(o c) HASH_JOIN(c) SEMIJOIN_NON_UNIQUE(o) SEQ_SCAN(o) SEQ_SCAN(c)",
+        "generated": "JOIN_ORDER(o c) HASH_JOIN(c) SEQ_SCAN(o c) SEMIJOIN_NON_UNIQUE(o) NO_GATHER(c o)",
+        "feedback": "Hash Right Semi Join\n  Hash Cond: (o.customer_id = c.id)\n  ->  Seq Scan on orders o\n        Filter: (total > '90'::numeric)\n  ->  Hash\n        ->  Seq Scan on customers c\nSupplied Plan Advice:\n  SEQ_SCAN(o) /* matched */\n  SEQ_SCAN(c) /* matched */\n  JOIN_ORDER(o c) /* matched */\n  HASH_JOIN(c) /* matched */\n  SEMIJOIN_NON_UNIQUE(o) /* matched */"
+      }
+    },
+    {
+      "scenario": "S2 S1 plus cost settings",
+      "query": "Q8 in subquery",
+      "baseline_plan_id": -4694100949361475976,
+      "unforced_plan_id": 128834831289361801,
+      "changed": true,
+      "unforced_plan": "Hash Right Semi Join\n  Hash Cond: (order_items.product_id = products.id)\n  ->  Seq Scan on order_items\n        Filter: (qty > 4)\n  ->  Hash\n        ->  Seq Scan on products",
+      "guc": {
+        "combos": 2048,
+        "distinct": 18,
+        "reached": false
+      },
+      "inline": {
+        "ok": true,
+        "plan_id": -4694100949361475976,
+        "same_text": true,
+        "log": "NOTICE:  available indexes for IndexScan(products): products_pkey\nNOTICE:  available indexes for IndexScan(order_items): items_product\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(order_items items_product)\nIndexScan(products products_pkey)\nNestLoop(order_items products)\nLeading((order_items products))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for IndexScan(products): products_pkey\nNOTICE:  available indexes for IndexScan(order_items): items_product\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(order_items items_product)\nIndexScan(products products_pkey)\nNestLoop(order_items products)",
+        "text": "Nested Loop\n  ->  Unique\n        ->  Index Scan using items_product on order_items\n              Filter: (qty > 4)\n  ->  Index Scan using products_pkey on products\n        Index Cond: (id = order_items.product_id)"
+      },
+      "table": {
+        "ok": true,
+        "plan_id": -4694100949361475976,
+        "log": "NOTICE:  available indexes for IndexScan(products): products_pkey\nNOTICE:  available indexes for IndexScan(order_items): items_product\nNOTICE:  pg_hint_plan:\nused hint:\nIndexScan(order_items items_product)\nIndexScan(products products_pkey)\nNestLoop(order_items products)\nLeading((order_items products))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for IndexScan(products): products_pkey\nNOTI"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": -4694100949361475976,
+        "advice": "JOIN_ORDER(order_items products) NESTED_LOOP_PLAIN(products) INDEX_SCAN(order_items public.items_product products public.products_pkey) SEMIJOIN_UNIQUE(order_items) NO_GATHER(products order_items)",
+        "same_text": false,
+        "feedback": "Nested Loop\n  ->  Unique\n        ->  Index Scan using items_product on order_items\n              Filter: (qty > 4)\n  ->  Index Scan using products_pkey on products\n        Index Cond: (id = order_items.product_id)\nSupplied Plan Advice:\n  INDEX_SCAN(order_items public.items_product) /* matched */\n  INDEX_SCAN(products public.products_pkey) /* matched */\n  JOIN_ORDER(order_items products) /* matched */\n  NESTED_LOOP_PLAIN(products) /* matched */\n  SEMIJOIN_UNIQUE(order_items) /* matched */\n  NO_GATHER(products) /* matched */\n  NO_GATHER(order_items) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "JOIN_ORDER(order_items products) NESTED_LOOP_PLAIN(products) SEMIJOIN_UNIQUE(order_items) INDEX_SCAN(order_items public.items_product) INDEX_SCAN(products public.products_pkey)",
+        "generated": "JOIN_ORDER(order_items products) NESTED_LOOP_PLAIN(products) INDEX_SCAN(order_items public.items_product products public.products_pkey) SEMIJOIN_UNIQUE(order_items) NO_GATHER(products order_items)",
+        "feedback": "Nested Loop\n  ->  Unique\n        ->  Index Scan using items_product on order_items\n              Filter: (qty > 4)\n  ->  Index Scan using products_pkey on products\n        Index Cond: (id = order_items.product_id)\nSupplied Plan Advice:\n  INDEX_SCAN(order_items public.items_product) /* matched */\n  INDEX_SCAN(products public.products_pkey) /* matched */\n  JOIN_ORDER(order_items products) /* matched */\n  NESTED_LOOP_PLAIN(products) /* matched */\n  SEMIJOIN_UNIQUE(order_items) /* matched */"
+      }
+    },
+    {
+      "scenario": "S2 S1 plus cost settings",
+      "query": "Q9 top-n",
+      "baseline_plan_id": -7078454609944008468,
+      "unforced_plan_id": -7078454609944008468,
+      "changed": false,
+      "unforced_plan": "Limit\n  ->  Index Scan Backward using orders_created on orders",
+      "note": "planner still chooses the baseline plan, nothing to force"
+    },
+    {
+      "scenario": "S2 S1 plus cost settings",
+      "query": "Q10 cte",
+      "baseline_plan_id": 8487307896140367097,
+      "unforced_plan_id": 8818960402734837262,
+      "changed": true,
+      "unforced_plan": "HashAggregate\n  Group Key: c.region\n  CTE recent\n    ->  Bitmap Heap Scan on orders\n          Recheck Cond: (created > (now() - '7 days'::interval))\n          ->  Bitmap Index Scan on orders_created\n                Index Cond: (created > (now() - '7 days'::interval))\n  ->  Hash Join\n        Hash Cond: (r.customer_id = c.id)\n        ->  CTE Scan on recent r\n        ->  Hash\n              ->  Seq Scan on customers c",
+      "guc": {
+        "combos": 2048,
+        "distinct": 42,
+        "reached": false
+      },
+      "inline": {
+        "ok": true,
+        "plan_id": 8487307896140367097,
+        "same_text": true,
+        "log": "NOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nBitmapScan(orders orders_created)\nHashJoin(c r)\nLeading((c r))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nBitmapScan(orders orders_created)\nHashJoin(c r)\nLeading((c r))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:",
+        "text": "HashAggregate\n  Group Key: c.region\n  CTE recent\n    ->  Bitmap Heap Scan on orders\n          Recheck Cond: (created > (now() - '7 days'::interval))\n          ->  Bitmap Index Scan on orders_created\n                Index Cond: (created > (now() - '7 days'::interval))\n  ->  Hash Join\n        Hash Cond: (c.id = r.customer_id)\n        ->  Seq Scan on customers c\n        ->  Hash\n              ->  CTE Scan on recent r"
+      },
+      "table": {
+        "ok": true,
+        "plan_id": 8487307896140367097,
+        "log": "NOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nBitmapScan(orders orders_created)\nHashJoin(c r)\nLeading((c r))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(orders): orders_created\nNOTICE:  pg_hint_plan:\nused hint:\nSeqScan(c)\nBitmapScan(orders orders_created)\nHashJoin(c r)\nLeading((c r))\nSet(enable_eager_aggregat"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": 8487307896140367097,
+        "advice": "JOIN_ORDER(c r) HASH_JOIN(r) SEQ_SCAN(c) BITMAP_HEAP_SCAN(orders@recent) NO_GATHER(r c orders@recent)",
+        "same_text": false,
+        "feedback": "HashAggregate\n  Group Key: c.region\n  CTE recent\n    ->  Bitmap Heap Scan on orders\n          Recheck Cond: (created > (now() - '7 days'::interval))\n          ->  Bitmap Index Scan on orders_created\n                Index Cond: (created > (now() - '7 days'::interval))\n  ->  Hash Join\n        Hash Cond: (c.id = r.customer_id)\n        ->  Seq Scan on customers c\n        ->  Hash\n              ->  CTE Scan on recent r\nSupplied Plan Advice:\n  SEQ_SCAN(c) /* matched */\n  BITMAP_HEAP_SCAN(orders@recent) /* matched */\n  JOIN_ORDER(c r) /* matched */\n  HASH_JOIN(r) /* matched */\n  NO_GATHER(r) /* matched */\n  NO_GATHER(c) /* matched */\n  NO_GATHER(orders@recent) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "JOIN_ORDER(c r) HASH_JOIN(r) BITMAP_HEAP_SCAN(orders) SEQ_SCAN(c)",
+        "generated": "JOIN_ORDER(c r) HASH_JOIN(r) SEQ_SCAN(c) BITMAP_HEAP_SCAN(orders@recent) NO_GATHER(r c orders@recent)",
+        "feedback": "HashAggregate\n  Group Key: c.region\n  CTE recent\n    ->  Bitmap Heap Scan on orders\n          Recheck Cond: (created > (now() - '7 days'::interval))\n          ->  Bitmap Index Scan on orders_created\n                Index Cond: (created > (now() - '7 days'::interval))\n  ->  Hash Join\n        Hash Cond: (c.id = r.customer_id)\n        ->  Seq Scan on customers c\n        ->  Hash\n              ->  CTE Scan on recent r\nSupplied Plan Advice:\n  BITMAP_HEAP_SCAN(orders) /* not matched */\n  SEQ_SCAN(c) /* matched */\n  JOIN_ORDER(c r) /* matched */\n  HASH_JOIN(r) /* matched */"
+      }
+    },
+    {
+      "scenario": "S2 S1 plus cost settings",
+      "query": "Q11 partitions",
+      "baseline_plan_id": 2943757943441617743,
+      "unforced_plan_id": 2943757943441617743,
+      "changed": false,
+      "unforced_plan": "HashAggregate\n  Group Key: events.kind\n  ->  Seq Scan on events_02 events\n        Filter: ((at >= '2026-02-01 00:00:00+00'::timestamp with time zone) AND (at < '2026-03-01 00:00:00+00'::timestamp with time zone))",
+      "note": "planner still chooses the baseline plan, nothing to force"
+    },
+    {
+      "scenario": "S2 S1 plus cost settings",
+      "query": "Q12 self join",
+      "baseline_plan_id": 5558353371210183052,
+      "unforced_plan_id": 9124005420338065725,
+      "changed": true,
+      "unforced_plan": "Aggregate\n  ->  Merge Join\n        Merge Cond: (a.customer_id = b.customer_id)\n        Join Filter: (a.id < b.id)\n        ->  Sort\n              Sort Key: a.customer_id\n              ->  Seq Scan on orders a\n                    Filter: (customer_id < 20)\n        ->  Materialize\n              ->  Sort\n                    Sort Key: b.customer_id\n                    ->  Seq Scan on orders b",
+      "guc": {
+        "combos": 2048,
+        "distinct": 18,
+        "reached": false
+      },
+      "inline": {
+        "ok": true,
+        "plan_id": 5558353371210183052,
+        "same_text": true,
+        "log": "NOTICE:  available indexes for BitmapScan(a): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(a orders_customer)\nSeqScan(b)\nHashJoin(a b)\nLeading((a b))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(a): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(a orders_customer)\nSeqScan(b)\nHashJoin(a b)\nLeading((a b))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:",
+        "text": "Aggregate\n  ->  Hash Join\n        Hash Cond: (a.customer_id = b.customer_id)\n        Join Filter: (a.id < b.id)\n        ->  Bitmap Heap Scan on orders a\n              Recheck Cond: (customer_id < 20)\n              ->  Bitmap Index Scan on orders_customer\n                    Index Cond: (customer_id < 20)\n        ->  Hash\n              ->  Seq Scan on orders b"
+      },
+      "table": {
+        "ok": true,
+        "plan_id": 5558353371210183052,
+        "log": "NOTICE:  available indexes for BitmapScan(a): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(a orders_customer)\nSeqScan(b)\nHashJoin(a b)\nLeading((a b))\nSet(enable_eager_aggregate off)\nSet(enable_material off)\nSet(enable_memoize off)\nnot used hint:\nduplication hint:\nerror hint:\n\nNOTICE:  available indexes for BitmapScan(a): orders_customer\nNOTICE:  pg_hint_plan:\nused hint:\nBitmapScan(a orders_customer)\nSeqScan(b)\nHashJoin(a b)\nLeading((a b))\nSet(enable_eager_aggregate off)\nSet(enabl"
+      },
+      "native": {
+        "ok": true,
+        "plan_id": 5558353371210183052,
+        "advice": "JOIN_ORDER(a b) HASH_JOIN(b) SEQ_SCAN(b) BITMAP_HEAP_SCAN(a) NO_GATHER(a b)",
+        "same_text": false,
+        "feedback": "Aggregate\n  ->  Hash Join\n        Hash Cond: (a.customer_id = b.customer_id)\n        Join Filter: (a.id < b.id)\n        ->  Bitmap Heap Scan on orders a\n              Recheck Cond: (customer_id < 20)\n              ->  Bitmap Index Scan on orders_customer\n                    Index Cond: (customer_id < 20)\n        ->  Hash\n              ->  Seq Scan on orders b\nSupplied Plan Advice:\n  SEQ_SCAN(b) /* matched */\n  BITMAP_HEAP_SCAN(a) /* matched */\n  JOIN_ORDER(a b) /* matched */\n  HASH_JOIN(b) /* matched */\n  NO_GATHER(a) /* matched */\n  NO_GATHER(b) /* matched */",
+        "log": "",
+        "ok_with_gucs": true,
+        "gucs": "SET enable_material = off; SET enable_memoize = off; SET enable_eager_aggregate = off; "
+      },
+      "from_plan": {
+        "ok": true,
+        "advice": "JOIN_ORDER(a b) HASH_JOIN(b) BITMAP_HEAP_SCAN(a) SEQ_SCAN(b)",
+        "generated": "JOIN_ORDER(a b) HASH_JOIN(b) SEQ_SCAN(b) BITMAP_HEAP_SCAN(a) NO_GATHER(a b)",
+        "feedback": "Aggregate\n  ->  Hash Join\n        Hash Cond: (a.customer_id = b.customer_id)\n        Join Filter: (a.id < b.id)\n        ->  Bitmap Heap Scan on orders a\n              Recheck Cond: (customer_id < 20)\n              ->  Bitmap Index Scan on orders_customer\n                    Index Cond: (customer_id < 20)\n        ->  Hash\n              ->  Seq Scan on orders b\nSupplied Plan Advice:\n  BITMAP_HEAP_SCAN(a) /* matched */\n  SEQ_SCAN(b) /* matched */\n  JOIN_ORDER(a b) /* matched */\n  HASH_JOIN(b) /* matched */"
+      }
+    }
+  ]
+}

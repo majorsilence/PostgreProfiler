@@ -110,7 +110,7 @@ behind a go/no-go spike.
 | Regressed Queries | SQL function comparing a recent window with a baseline using sums/sumsq (Welch-style test) and plan-change detection | C |
 | Plan comparison / plan change timeline | plan diff in the GUI | D |
 | Query hints (Query Store hints) | per-queryid GUC overrides applied in `planner_hook` | E |
-| Plan forcing + failure reasons | hint translation, then path-hook based forcing | E |
+| Plan forcing + failure reasons | PG 19: native `pg_stash_advice`; PG 17/18: `pg_hint_plan` hint table; stored plan translated to either; our own `plan_id` check for failures (spike result: [PLAN-FORCING-SPIKE.md](PLAN-FORCING-SPIKE.md)) | E |
 | Automatic plan correction | regression → force last good plan → verify → revert | E |
 | Read-only mode when full | we purge old partitions instead; read-only mode as a safety fallback | C |
 | Works on readable secondaries | memory-only on standbys; the UI collector can archive remotely | later |
@@ -489,19 +489,26 @@ noise (about 10 %). That is on the shortest possible statements, but it means th
   lock timeline, exporting charts, Playwright tests (the browser check was done by
   hand against the demo stack), per-statement wait series over time.
 
-### Phase E: hints and plan forcing  (XL, starts with a spike)
-- **E0 spike, go/no-go:** forcing a specific plan in Postgres has no native
-  support, so decide between: (a) per-queryid **GUC overrides** (`enable_*`,
-  `join_collapse_limit`, `work_mem`…) applied in `planner_hook` (robust,
-  coarse, equals Query Store *hints*); (b) **path hooks**
-  (`set_rel_pathlist_hook`, `set_join_pathlist_hook`, `join_search_hook`) that
-  prune paths to match a stored plan's scan/join methods and join order, a
-  mini pg_hint_plan; (c) integrating the existing `pg_hint_plan` extension when
-  installed. Go criteria: reproduces a stored plan for the test corpus
-  (including after statistics change), with clear failure reasons.
-- E1 hints (a), E2 forcing (b/c) with failure tracking and un-force, E3 automatic
-  plan correction (detect → force last good → verify → revert), E4 GUI controls.
-- *Risk:* highest in the roadmap. If the spike fails, ship (a) only and say so.
+### Phase E: hints and plan forcing  (XL)
+- **E0 spike: done, go** (details in [PLAN-FORCING-SPIKE.md](PLAN-FORCING-SPIKE.md)). The
+  roadmap offered three routes: (a) per-queryid **GUC overrides** in `planner_hook`;
+  (b) **path hooks** (a mini pg_hint_plan); (c) the existing `pg_hint_plan` extension. PG 19
+  turned out to ship plan advice in core (`pg_plan_advice`, `pg_stash_advice`), which changes
+  the picture. On a 12-query corpus, after a statistics change: advice written from the stored
+  plan reproduced 16/16 on PG 19; `pg_hint_plan` hints translated from the stored plan
+  reproduced 15/16 on 17 and 14/15 on 18 but only 10/16 on 19; the `enable_*` switches alone
+  5 to 8 of 15 or 16. Every miss was silent (the tools reported success), so failure tracking
+  has to be our own `plan_id` check. Route (b) is a no-go.
+- **E1 hints:** per-queryid planner switches (the part advice cannot express: aggregation,
+  eager aggregation, Material, Memoize), applied in `planner_hook`. All versions.
+- **E2 forcing:** a record per query id (stored plan, expected `plan_id`, status). Back end by
+  what the server has: `pg_stash_advice` on 19, `pg_hint_plan` hint table on 17/18. The stored
+  plan is translated to advice or hints in the extension (prototype: `spike/e0/translate.py`).
+  Verify by the `plan_id` of new executions; un-force on mismatch or clear slowdown.
+- **E3 automatic plan correction:** Regressed report + E2, verified and reverted if it did not help.
+- **E4 GUI:** force and un-force on the plan list of a query, queries with forced plans, status.
+- *Risk:* the spike removed the largest one. Left: cached plans are not affected by a changed
+  stash until replanned, `pg_hint_plan` is version-sensitive, and the corpus was small.
 
 ### Phase F: OTLP export  (M)
 Already specified in [DESIGN.md](DESIGN.md) "Phase 2". Independent of A–E apart
@@ -546,7 +553,7 @@ what we did about it:
 
 ### Suggested order
 `A → H → D1 (parallel with B) → C → D2 → E0 → E1/E2/E3 → G`, with F slotted in
-wherever OTLP is wanted. A, H, B, C, D1 and D2 are done; E0 (the plan forcing spike) is next.
+wherever OTLP is wanted. A, H, B, C, D1, D2 and E0 are done; E1 (hints) is next.
 
 ## 6. Cross-cutting concerns
 
@@ -578,7 +585,9 @@ Defaults used above are in brackets; say if any should change.
 3. **Archive location** [one central archive database] vs a store per database
    like Query Store.
 4. **Plan forcing depth** [spike first; ship hints, then forcing only if the
-   spike passes].
+   spike passes]. The spike passed: hints (E1), then forcing (E2) on top of PG 19 native
+   advice and, on 17/18, the optional `pg_hint_plan`. Say if depending on `pg_hint_plan` is
+   not acceptable; the alternative is forcing on 19 only.
 5. **Bind-parameter capture** [opt-in, off by default] and whether to add literal
    normalisation before archiving query text.
 6. **Multi-instance in the first GUI release** [no, single instance first].
