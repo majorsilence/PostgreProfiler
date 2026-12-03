@@ -67,6 +67,7 @@ pub static STATS_INTERVAL: GucSetting<i32> = GucSetting::<i32>::new(300);
 pub static STATS_ENTRIES: GucSetting<i32> = GucSetting::<i32>::new(5000);
 pub static STATS_TEXT_LEN: GucSetting<i32> = GucSetting::<i32>::new(1024);
 pub static WAIT_SAMPLE_MS: GucSetting<i32> = GucSetting::<i32>::new(10);
+pub static APPLY_HINTS: GucSetting<bool> = GucSetting::<bool>::new(true);
 pub static ARCHIVE: GucSetting<bool> = GucSetting::<bool>::new(true);
 /// Unset means "postgres".
 pub static ARCHIVE_DATABASE: GucSetting<Option<std::ffi::CString>> =
@@ -76,6 +77,14 @@ pub static MAX_ARCHIVE_SIZE_MB: GucSetting<i32> = GucSetting::<i32>::new(1024);
 pub static MAX_PLANS_PER_QUERY: GucSetting<i32> = GucSetting::<i32>::new(20);
 
 pub fn register() {
+    GucRegistry::define_bool_guc(
+        c"pg_profiler.apply_hints",
+        c"Applies the planner hints stored with pg_profiler_hint_set().",
+        c"Turn off to plan every query without hints.",
+        &APPLY_HINTS,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
     GucRegistry::define_bool_guc(
         c"pg_profiler.enabled",
         c"Enables recording of statement executions.",

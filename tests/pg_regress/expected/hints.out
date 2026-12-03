@@ -1,0 +1,275 @@
+-- query hints: planner settings applied to one query id
+SET pg_profiler.track = 'top';
+SET max_parallel_workers_per_gather = 0;
+SELECT pg_profiler_reset();
+ pg_profiler_reset 
+-------------------
+ 
+(1 row)
+
+CREATE TABLE regress_hint_t AS SELECT g AS id, g % 10 AS k FROM generate_series(1, 1000) g;
+ANALYZE regress_hint_t;
+-- the plan without a hint
+SELECT count(*) FROM (SELECT k, count(*) AS regress_hint_q FROM regress_hint_t GROUP BY k) s;
+ count 
+-------
+    10
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT count(*) FROM (SELECT k, count(*) AS regress_hint_q FROM regress_hint_t GROUP BY k) s;
+               QUERY PLAN               
+----------------------------------------
+ Aggregate
+   ->  HashAggregate
+         Group Key: regress_hint_t.k
+         ->  Seq Scan on regress_hint_t
+(4 rows)
+
+SELECT queryid AS qid FROM pg_profiler()
+ WHERE query LIKE 'SELECT count(*) FROM (SELECT k, count(*) AS regress_hint_q%'
+ ORDER BY seq DESC LIMIT 1 \gset
+-- set a hint: names are lower-cased, the stored form is returned
+SELECT pg_profiler_hint_set(:qid, 'Enable_HashAgg = off, work_mem = ''8MB''');
+         pg_profiler_hint_set         
+--------------------------------------
+ enable_hashagg = off, work_mem = 8MB
+(1 row)
+
+SELECT database = current_database() AS this_db, hints, applied FROM pg_profiler_hints();
+ this_db |                hints                 | applied 
+---------+--------------------------------------+---------
+ t       | enable_hashagg = off, work_mem = 8MB |       0
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT count(*) FROM (SELECT k, count(*) AS regress_hint_q FROM regress_hint_t GROUP BY k) s;
+                  QUERY PLAN                  
+----------------------------------------------
+ Aggregate
+   ->  GroupAggregate
+         Group Key: regress_hint_t.k
+         ->  Sort
+               Sort Key: regress_hint_t.k
+               ->  Seq Scan on regress_hint_t
+(6 rows)
+
+SELECT count(*) FROM (SELECT k, count(*) AS regress_hint_q FROM regress_hint_t GROUP BY k) s;
+ count 
+-------
+    10
+(1 row)
+
+-- nothing leaks into the session, and other queries are unaffected (a query id
+-- ignores constants and aliases, so the other query differs in structure)
+SHOW enable_hashagg;
+ enable_hashagg 
+----------------
+ on
+(1 row)
+
+SHOW work_mem;
+ work_mem 
+----------
+ 4MB
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT count(*) FROM (SELECT k, count(*) FROM regress_hint_t WHERE id > 0 GROUP BY k) s;
+               QUERY PLAN               
+----------------------------------------
+ Aggregate
+   ->  HashAggregate
+         Group Key: regress_hint_t.k
+         ->  Seq Scan on regress_hint_t
+               Filter: (id > 0)
+(5 rows)
+
+-- the profiler sees two plan shapes for the one query id
+SELECT count(DISTINCT plan_id) AS plans
+  FROM pg_profiler() WHERE queryid = :qid AND plan_id <> 0 AND sqlstate IS NULL;
+ plans 
+-------
+     2
+(1 row)
+
+SELECT applied > 0 AS applied FROM pg_profiler_hints();
+ applied 
+---------
+ t
+(1 row)
+
+-- the kill switch
+SET pg_profiler.apply_hints = off;
+EXPLAIN (COSTS OFF) SELECT count(*) FROM (SELECT k, count(*) AS regress_hint_q FROM regress_hint_t GROUP BY k) s;
+               QUERY PLAN               
+----------------------------------------
+ Aggregate
+   ->  HashAggregate
+         Group Key: regress_hint_t.k
+         ->  Seq Scan on regress_hint_t
+(4 rows)
+
+RESET pg_profiler.apply_hints;
+-- a prepared statement with a cached (generic) plan picks the hint up when it is set
+-- (the set invalidates cached plans at commit) and drops it again when it is removed
+SELECT pg_profiler_hint_remove(:qid);
+ pg_profiler_hint_remove 
+-------------------------
+ t
+(1 row)
+
+SET plan_cache_mode = force_generic_plan;
+PREPARE regress_hint_p AS SELECT count(*) FROM (SELECT k, count(*) AS regress_hint_q FROM regress_hint_t GROUP BY k) s;
+EXECUTE regress_hint_p;
+ count 
+-------
+    10
+(1 row)
+
+EXPLAIN (COSTS OFF) EXECUTE regress_hint_p;
+               QUERY PLAN               
+----------------------------------------
+ Aggregate
+   ->  HashAggregate
+         Group Key: regress_hint_t.k
+         ->  Seq Scan on regress_hint_t
+(4 rows)
+
+SELECT pg_profiler_hint_set(:qid, 'enable_hashagg = off');
+ pg_profiler_hint_set 
+----------------------
+ enable_hashagg = off
+(1 row)
+
+EXPLAIN (COSTS OFF) EXECUTE regress_hint_p;
+                  QUERY PLAN                  
+----------------------------------------------
+ Aggregate
+   ->  GroupAggregate
+         Group Key: regress_hint_t.k
+         ->  Sort
+               Sort Key: regress_hint_t.k
+               ->  Seq Scan on regress_hint_t
+(6 rows)
+
+SELECT pg_profiler_hint_remove(:qid);
+ pg_profiler_hint_remove 
+-------------------------
+ t
+(1 row)
+
+EXPLAIN (COSTS OFF) EXECUTE regress_hint_p;
+               QUERY PLAN               
+----------------------------------------
+ Aggregate
+   ->  HashAggregate
+         Group Key: regress_hint_t.k
+         ->  Seq Scan on regress_hint_t
+(4 rows)
+
+DEALLOCATE regress_hint_p;
+RESET plan_cache_mode;
+SELECT pg_profiler_hint_set(:qid, 'enable_hashagg = off');
+ pg_profiler_hint_set 
+----------------------
+ enable_hashagg = off
+(1 row)
+
+-- replacing keeps one hint per query id
+SELECT pg_profiler_hint_set(:qid, 'enable_sort = off');
+ pg_profiler_hint_set 
+----------------------
+ enable_sort = off
+(1 row)
+
+SELECT count(*) AS hints, min(hints) AS hint FROM pg_profiler_hints();
+ hints |       hint        
+-------+-------------------
+     1 | enable_sort = off
+(1 row)
+
+-- bad input
+SELECT pg_profiler_hint_set(:qid, 'shared_buffers = 1GB');
+ERROR:  "shared_buffers" cannot be used as a hint; only enable_* planner switches and planning cost settings can
+SELECT pg_profiler_hint_set(:qid, 'enable_hashagg = maybe');
+ERROR:  parameter "enable_hashagg" requires a Boolean value
+SELECT pg_profiler_hint_set(:qid, 'no_such_switch = on');
+ERROR:  "no_such_switch" cannot be used as a hint; only enable_* planner switches and planning cost settings can
+SELECT pg_profiler_hint_set(:qid, 'enable_hashagg');
+ERROR:  "enable_hashagg" is not name = value
+SELECT pg_profiler_hint_set(:qid, '');
+ERROR:  no hints given
+-- an error while planning a hinted query leaves no setting behind
+SET pg_profiler.track = 'all';
+DO $$ BEGIN PERFORM 1 / 0 AS regress_hint_err; EXCEPTION WHEN division_by_zero THEN NULL; END $$;
+SELECT queryid AS errqid FROM pg_profiler()
+ WHERE query LIKE 'SELECT 1 / 0 AS regress_hint_err%' AND sqlstate IS NOT NULL
+ ORDER BY seq DESC LIMIT 1 \gset
+SELECT pg_profiler_hint_set(:errqid, 'enable_hashagg = off, work_mem = ''8MB''');
+         pg_profiler_hint_set         
+--------------------------------------
+ enable_hashagg = off, work_mem = 8MB
+(1 row)
+
+DO $$ BEGIN PERFORM 1 / 0 AS regress_hint_err; EXCEPTION WHEN division_by_zero THEN RAISE NOTICE 'planning failed as expected'; END $$;
+SELECT applied > 0 AS applied FROM pg_profiler_hints() WHERE queryid = :errqid;
+ applied 
+---------
+ t
+(1 row)
+
+SHOW enable_hashagg;
+ enable_hashagg 
+----------------
+ on
+(1 row)
+
+SHOW work_mem;
+ work_mem 
+----------
+ 4MB
+(1 row)
+
+SELECT pg_profiler_hint_remove(:errqid);
+ pg_profiler_hint_remove 
+-------------------------
+ t
+(1 row)
+
+SET pg_profiler.track = 'top';
+-- only administrators change hints
+CREATE ROLE regress_hint_peon;
+SET ROLE regress_hint_peon;
+SELECT pg_profiler_hint_set(1, 'enable_seqscan = off');
+ERROR:  permission denied for function pg_profiler_hint_set
+SELECT pg_profiler_hint_remove(1);
+ERROR:  permission denied for function pg_profiler_hint_remove
+RESET ROLE;
+DROP ROLE regress_hint_peon;
+-- removing
+SELECT pg_profiler_hint_remove(:qid);
+ pg_profiler_hint_remove 
+-------------------------
+ t
+(1 row)
+
+SELECT pg_profiler_hint_remove(:qid);
+ pg_profiler_hint_remove 
+-------------------------
+ f
+(1 row)
+
+SELECT count(*) AS hints FROM pg_profiler_hints();
+ hints 
+-------
+     0
+(1 row)
+
+EXPLAIN (COSTS OFF) SELECT count(*) FROM (SELECT k, count(*) AS regress_hint_q FROM regress_hint_t GROUP BY k) s;
+               QUERY PLAN               
+----------------------------------------
+ Aggregate
+   ->  HashAggregate
+         Group Key: regress_hint_t.k
+         ->  Seq Scan on regress_hint_t
+(4 rows)
+
+DROP TABLE regress_hint_t;

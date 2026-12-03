@@ -1,7 +1,7 @@
 //! SQL-facing functions and views.
 
 use crate::record::{c_bytes, cmd, copy_into, event, plan_reason, EventRecord, PlanRecord, TraceRecord};
-use crate::{gucs, ring, rules, running};
+use crate::{gucs, hints, ring, rules, running};
 use pgrx::prelude::*;
 
 /// Version of the SQL surface that clients (the GUI) can rely on. Bumped on
@@ -644,6 +644,71 @@ fn pg_profiler_rules_rows() -> TableIterator<
     }))
 }
 
+/// Plan the query with the given query id with these planner settings, for
+/// example `enable_hashagg = off, enable_material = off`. Replaces an earlier hint
+/// for the same query id in this database and returns the settings as stored.
+/// Only `enable_*` switches and planning cost settings are accepted. Cached plans
+/// are invalidated when the transaction commits, so the hint applies at once.
+#[pg_extern]
+fn pg_profiler_hint_set(queryid: i64, hints: &str) -> String {
+    ring::ensure_ready();
+    let list = match hints::parse(hints) {
+        Ok(l) => l,
+        Err(msg) => error!("{msg}"),
+    };
+    // Let PostgreSQL check every value (and the name) now, with its own message.
+    unsafe {
+        let level = pg_sys::NewGUCNestLevel();
+        for (n, v) in &list {
+            hints::set_guc(n, v, pg_sys::ERROR as _);
+        }
+        pg_sys::AtEOXact_GUC(true, level);
+    }
+    if let Err(msg) = hints::set(unsafe { pg_sys::MyDatabaseId }.to_u32(), queryid, &list) {
+        error!("{msg}");
+    }
+    unsafe { pg_sys::CacheInvalidateRelcacheAll() };
+    list.iter().map(|(n, v)| format!("{n} = {v}")).collect::<Vec<_>>().join(", ")
+}
+
+/// Remove the hint of a query id in this database. Returns false if there was none.
+#[pg_extern]
+fn pg_profiler_hint_remove(queryid: i64) -> bool {
+    ring::ensure_ready();
+    let removed = hints::remove(unsafe { pg_sys::MyDatabaseId }.to_u32(), queryid);
+    if removed {
+        unsafe { pg_sys::CacheInvalidateRelcacheAll() };
+    }
+    removed
+}
+
+/// The hints in force, with how often the planner has applied each since it was set.
+#[pg_extern(name = "pg_profiler_hints")]
+#[allow(clippy::type_complexity)]
+fn pg_profiler_hints_rows() -> TableIterator<
+    'static,
+    (
+        name!(dbid, pg_sys::Oid),
+        name!(database, Option<String>),
+        name!(queryid, i64),
+        name!(hints, String),
+        name!(created, Option<TimestampWithTimeZone>),
+        name!(applied, i64),
+    ),
+> {
+    ring::ensure_ready();
+    TableIterator::new(hints::list().into_iter().map(|h| {
+        (
+            pg_sys::Oid::from(h.dbid),
+            name_of(unsafe { pg_sys::get_database_name(pg_sys::Oid::from(h.dbid)) }),
+            h.queryid,
+            hints::format(&h.settings),
+            ts(h.created),
+            h.applied as i64,
+        )
+    }))
+}
+
 extension_sql!(
     r#"
 DO $$
@@ -660,12 +725,16 @@ GRANT profiler_reader TO profiler_admin;
 REVOKE ALL ON FUNCTION pg_profiler_reset() FROM PUBLIC;
 REVOKE ALL ON FUNCTION pg_profiler_rule_add(text, text, text, float8, text, bool) FROM PUBLIC;
 REVOKE ALL ON FUNCTION pg_profiler_rule_remove(int) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pg_profiler_hint_set(bigint, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pg_profiler_hint_remove(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION pg_profiler_hint_set(bigint, text) TO profiler_admin;
+GRANT EXECUTE ON FUNCTION pg_profiler_hint_remove(bigint) TO profiler_admin;
 GRANT EXECUTE ON FUNCTION pg_profiler_reset() TO profiler_admin;
 GRANT EXECUTE ON FUNCTION pg_profiler_rule_add(text, text, text, float8, text, bool) TO profiler_admin;
 GRANT EXECUTE ON FUNCTION pg_profiler_rule_remove(int) TO profiler_admin;
 "#,
     name = "roles_and_grants",
-    requires = [pg_profiler_reset, pg_profiler_rule_add, pg_profiler_rule_remove]
+    requires = [pg_profiler_reset, pg_profiler_rule_add, pg_profiler_rule_remove, pg_profiler_hint_set, pg_profiler_hint_remove, pg_profiler_hints_rows]
 );
 
 extension_sql!(

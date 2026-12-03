@@ -109,7 +109,7 @@ unit tests (vitest) and the server's tests, and `scripts/e2e-ui.sh` checks login
 permissions, the endpoints, the live stream and the admin actions against the demo
 stack, and its `ui` job also waits for the first archived interval and reads the
 Query Store endpoints back. Next in the roadmap is plan forcing
-([docs/ROADMAP.md](docs/ROADMAP.md), phase E).
+([docs/ROADMAP.md](docs/ROADMAP.md), phase E2).
 
 ## Upgrading
 
@@ -118,7 +118,8 @@ in each database that has the extension (and restart the server if the release
 notes say a setting changed). Upgrade scripts live in [`sql/`](sql) and are part of
 the package; `scripts/test-upgrade.sh` checks that an upgraded database matches a
 fresh install. **0.2.0** adds the statistics, history and reports (it needs the new
-library; the 0.1.0 SQL objects are unchanged). To cut a release: bump `version` in
+library; the 0.1.0 SQL objects are unchanged). **0.3.0** adds query hints (also
+only additions, and it needs the new library). To cut a release: bump `version` in
 `Cargo.toml`, add `sql/pg_profiler--<old>--<new>.sql`, keep the old install script
 under `tests/upgrade/`, and extend the upgrade test.
 
@@ -321,13 +322,51 @@ Conditions: `database`, `role`, `application_name` (prefix), `min_duration_ms`,
 At most 16 rules. Rules decide what enters the ring, so they reduce noise and
 buffer churn but not instrumentation overhead.
 
+### Query hints
+
+A hint makes the planner use a few settings for **one query id**, whatever the
+application sends. It is the closest thing PostgreSQL has to SQL Server's Query Store
+hints, and the part of plan forcing that needs no other extension (phase E1; see
+[docs/PLAN-FORCING-SPIKE.md](docs/PLAN-FORCING-SPIKE.md) for how forcing builds on it).
+
+```sql
+-- find the query id in pg_profiler() or in the Query Store screens, then:
+SELECT pg_profiler_hint_set(-4821394710227325418, 'enable_hashagg = off, enable_material = off');
+SELECT * FROM pg_profiler_hints();            -- what is set, and how often it was applied
+SELECT pg_profiler_hint_remove(-4821394710227325418);
+```
+
+- Accepted: the planner's `enable_*` switches and the planning cost settings
+  (`seq_page_cost`, `random_page_cost`, `cpu_*_cost`, `parallel_*_cost`,
+  `effective_cache_size`, `work_mem`, `hash_mem_multiplier`, `join_collapse_limit`,
+  `from_collapse_limit`, `geqo`, `geqo_threshold`, `jit`,
+  `max_parallel_workers_per_gather`, `constraint_exclusion`, `cursor_tuple_fraction`).
+  PostgreSQL checks each value when the hint is set. Up to 8 settings per hint and 256
+  hints.
+- The settings apply while that query is being **planned** and the old values come
+  back afterwards, so nothing leaks into the session. They override the session's
+  own `SET`. `EXPLAIN` shows the hinted plan.
+- Setting or removing a hint invalidates cached plans of the database when the
+  transaction commits, so prepared statements and PL/pgSQL pick it up at their next
+  run. `pg_profiler.apply_hints = off` (superuser) turns every hint off.
+- Hints take effect at once and are **not transactional**: a hint set in a transaction that
+  rolls back stays in force until it is removed.
+- Hints belong to the database they were set in, live in shared memory, and are saved to
+  `pg_profiler_hints.tsv` in the data directory after each change, so they survive a
+  restart. They are not replicated to standbys. A query id changes when the query text's
+  structure changes or the server major version changes; the hint then stops matching.
+- Setting hints needs `profiler_admin`. The planner does not check the hint's effect:
+  compare `plan_id` in the Query Store screens before and after.
+- They help most where plan advice cannot reach: sorted versus hashed aggregation,
+  Material, Memoize and (PostgreSQL 19) eager aggregation.
+
 ### Roles and privileges
 
 | Who | Can |
 |---|---|
 | anyone | read rows (query text, parameters and event detail of other users' statements show `<insufficient privilege>`) |
 | superuser, `pg_read_all_stats`, **`profiler_reader`** | see all text |
-| **`profiler_admin`** | also `pg_profiler_reset()` and manage capture rules |
+| **`profiler_admin`** | also `pg_profiler_reset()`, manage capture rules and set or remove query hints |
 
 `profiler_reader` and `profiler_admin` are created by `CREATE EXTENSION`; grant
 `profiler_reader` to the account a monitoring tool uses. The SQL surface
@@ -342,6 +381,7 @@ buffer churn but not instrumentation overhead.
 | `pg_profiler.track_utility` | `on` | superuser | Record DDL and other utility commands |
 | `pg_profiler.track_events` | `on` | superuser | Record events (logins, deadlocks, ...) |
 | `pg_profiler.track_running` | `on` | superuser | Publish each backend's running statement |
+| `pg_profiler.apply_hints` | `on` | superuser | Apply the query hints from `pg_profiler_hint_set()` |
 | `pg_profiler.sample_rate` | `1.0` | superuser | Fraction (0–1) of top-level statements recorded. Nested statements follow their parent's decision |
 | `pg_profiler.min_duration_ms` | `0` | superuser | Do not record successful statements faster than this. Errors are always recorded |
 | `pg_profiler.capture_params` | `off` | superuser | Record bind parameter values. **Sensitive**: may contain personal data |
@@ -374,7 +414,7 @@ Memory: everything is allocated once at server start. A statement slot is 336
 bytes + `max_query_len` + `max_param_len`; an event slot is 160 bytes +
 `event_detail_len`; a plan slot is 88 bytes + `max_plan_len` + `max_query_len`;
 the running view costs `max_connections` × (about 70 bytes + `running_query_len`);
-the table of plans already seen is 128 KB; the statistics keep four intervals of
+the table of plans already seen is 128 KB; the hint table is about 150 KB; the statistics keep four intervals of
 `stats_entries` entries of 488 bytes plus one `stats_text_len` text per entry
 (and 48 bytes of wait counters per backend). With the defaults that is about
 24 MB + 4.4 MB + 5 MB + 0.1 MB + 15 MB.

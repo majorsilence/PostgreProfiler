@@ -95,6 +95,30 @@ unsafe fn planner_impl(
     explain: Explain,
 ) -> *mut pg_sys::PlannedStmt {
     unsafe {
+        // A hint for this query id: plan with its settings, then put the old ones back.
+        // PG 19's EXPLAIN state is a raw pointer, so the closure takes the values by copy.
+        let hint = if gucs::APPLY_HINTS.get() && (*parse).queryId != 0 {
+            crate::hints::lookup(pg_sys::MyDatabaseId.to_u32(), (*parse).queryId as _)
+        } else {
+            None
+        };
+        match hint {
+            None => planner_timed(parse, query_string, cursor_options, bound_params, explain),
+            Some(h) => crate::hints::with_settings(&h, pg_sys::DEBUG1 as i32, || {
+                planner_timed(parse, query_string, cursor_options, bound_params, explain)
+            }),
+        }
+    }
+}
+
+unsafe fn planner_timed(
+    parse: *mut pg_sys::Query,
+    query_string: *const c_char,
+    cursor_options: c_int,
+    bound_params: pg_sys::ParamListInfo,
+    explain: Explain,
+) -> *mut pg_sys::PlannedStmt {
+    unsafe {
         crate::events::ensure_session();
         let level = backend::nesting();
         if !planning_active(level) || query_string.is_null() {

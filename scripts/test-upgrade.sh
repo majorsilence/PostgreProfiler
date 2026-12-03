@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Check that upgrading from 0.1.0 gives the same objects as a fresh install.
+# Check that upgrading from 0.1.0 (through 0.2.0) to the current version gives the
+# same objects as a fresh install.
 # Needs the `db` service running (docker compose up --build -d db). The 0.1.0
 # install script is kept in tests/upgrade/ (it is not part of the package).
 set -euo pipefail
@@ -10,7 +11,9 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 ext_dir=$(dc pg_config --sharedir | tr -d '\r')/extension
 docker compose cp tests/upgrade/pg_profiler--0.1.0.sql "db:$ext_dir/"
-dc test -f "$ext_dir/pg_profiler--0.1.0--0.2.0.sql" || fail "upgrade script is not part of the package"
+for step in 0.1.0--0.2.0 0.2.0--0.3.0; do
+  dc test -f "$ext_dir/pg_profiler--$step.sql" || fail "upgrade script $step is not part of the package"
+done
 
 sql -d postgres -c "DROP DATABASE IF EXISTS upg_old" -c "DROP DATABASE IF EXISTS upg_new" \
     -c "CREATE DATABASE upg_old" -c "CREATE DATABASE upg_new"
@@ -53,4 +56,4 @@ diff /tmp/shape_old.txt /tmp/shape_new.txt || fail "the upgraded database differ
 api=$(sql -d upg_old -c "SELECT pg_profiler_api_version()")
 sql -d upg_old -c "SELECT count(*) FROM pg_profiler_stats_memory()" >/dev/null
 sql -d postgres -c "DROP DATABASE upg_old" -c "DROP DATABASE upg_new"
-echo "upgrade 0.1.0 -> 0.2.0 OK (API version $api, $(wc -l < /tmp/shape_new.txt) lines compared)"
+echo "upgrade 0.1.0 -> 0.2.0 -> 0.3.0 OK (API version $api, $(wc -l < /tmp/shape_new.txt) lines compared)"

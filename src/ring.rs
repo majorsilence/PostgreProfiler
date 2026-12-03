@@ -3,7 +3,7 @@
 //! seen, all carved out of one `ShmemInitStruct("pg_profiler")` area.
 //!
 //! ```text
-//! [ statement ring ][ event ring ][ plan ring ][ running slots ][ rules block ][ seen plans ][ stats ]
+//! [ statement ring ][ event ring ][ plan ring ][ running slots ][ rules block ][ hints block ][ seen plans ][ stats ]
 //! ring = RingHeader (64 bytes) + capacity slots
 //! slot = record + payload_cap bytes of inline payload (query text, params, ...)
 //! ```
@@ -11,8 +11,8 @@
 //! The sizes depend on GUCs, so the raw `pg_sys` shmem API is used instead of
 //! pgrx's fixed-size `PgLwLock<T>`.
 //!
-//! Locking: one named LWLock tranche with five locks (statement ring, event
-//! ring, rules, plan ring, statistics rotation). `push` prepares everything before taking the lock and only
+//! Locking: one named LWLock tranche with six locks (statement ring, event
+//! ring, rules, plan ring, statistics rotation, hints). `push` prepares everything before taking the lock and only
 //! does a memcpy under `LW_EXCLUSIVE`; readers copy rows out under `LW_SHARED`.
 //! Lock-free per-slot seqlocks would remove the writer/reader contention
 //! entirely; that is a possible later optimisation. The running slots are
@@ -20,7 +20,7 @@
 
 use crate::gucs;
 use crate::record::{EventRecord, PlanRecord, TraceRecord};
-use crate::{rules, running};
+use crate::{hints, rules, running};
 use pgrx::pg_sys;
 use pgrx::prelude::*;
 use std::marker::PhantomData;
@@ -34,7 +34,8 @@ const LOCK_EVENTS: usize = 1;
 const LOCK_RULES: usize = 2;
 const LOCK_PLANS: usize = 3;
 const LOCK_STATS: usize = 4;
-const NUM_LOCKS: i32 = 5;
+const LOCK_HINTS: usize = 5;
+const NUM_LOCKS: i32 = 6;
 /// Entries in the table of plans that were already stored (8 bytes each).
 const SEEN_SLOTS: usize = 16_384;
 
@@ -71,6 +72,7 @@ struct Shared {
     plans: *mut RingHeader,
     running: *mut u8,
     rules: *mut u8,
+    hints: *mut u8,
     seen: *mut AtomicU64,
     stats: *mut u8,
     locks: *mut pg_sys::LWLockPadded,
@@ -82,6 +84,7 @@ static mut SHARED: Shared = Shared {
     plans: ptr::null_mut(),
     running: ptr::null_mut(),
     rules: ptr::null_mut(),
+    hints: ptr::null_mut(),
     seen: ptr::null_mut(),
     stats: ptr::null_mut(),
     locks: ptr::null_mut(),
@@ -108,6 +111,7 @@ struct Layout {
     plan_off: usize,
     run_off: usize,
     rules_off: usize,
+    hints_off: usize,
     seen_off: usize,
     stats_off: usize,
     total: usize,
@@ -131,7 +135,8 @@ impl Layout {
         let run_off = plan_off + plan_size;
         let run_size = running::region_size();
         let rules_off = run_off + run_size;
-        let seen_off = align8(rules_off + rules::BLOCK_SIZE);
+        let hints_off = align8(rules_off + rules::BLOCK_SIZE);
+        let seen_off = align8(hints_off + hints::BLOCK_SIZE);
         let stats_off = align8(seen_off + SEEN_SLOTS * 8);
         let total = stats_off + crate::stats::region_size();
         Layout {
@@ -146,6 +151,7 @@ impl Layout {
             plan_off,
             run_off,
             rules_off,
+            hints_off,
             seen_off,
             stats_off,
             total,
@@ -218,6 +224,7 @@ unsafe extern "C-unwind" fn shmem_startup() {
             crate::stats::init(base.add(l.stats_off));
             running::init(base.add(l.run_off));
             rules::init(base.add(l.rules_off));
+            hints::init(base.add(l.hints_off));
         }
         SHARED = Shared {
             stmt: base.add(l.stmt_off) as *mut RingHeader,
@@ -225,6 +232,7 @@ unsafe extern "C-unwind" fn shmem_startup() {
             plans: base.add(l.plan_off) as *mut RingHeader,
             running: base.add(l.run_off),
             rules: base.add(l.rules_off),
+            hints: base.add(l.hints_off),
             seen: base.add(l.seen_off) as *mut AtomicU64,
             stats: base.add(l.stats_off),
             locks: pg_sys::GetNamedLWLockTranche(SHMEM_NAME.as_ptr()),
@@ -254,12 +262,20 @@ pub fn rules_region() -> *mut u8 {
     shared().rules
 }
 
+pub fn hints_region() -> *mut u8 {
+    shared().hints
+}
+
 pub fn stats_region() -> *mut u8 {
     shared().stats
 }
 
 pub fn stats_lock() -> LockRef {
     LockRef(unsafe { &raw mut (*shared().locks.add(LOCK_STATS)).lock })
+}
+
+pub fn hints_lock() -> LockRef {
+    LockRef(unsafe { &raw mut (*shared().locks.add(LOCK_HINTS)).lock })
 }
 
 pub fn rules_lock() -> LockRef {

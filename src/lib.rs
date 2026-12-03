@@ -4,6 +4,7 @@ mod archiver;
 mod backend;
 mod events;
 mod gucs;
+mod hints;
 mod plan;
 mod hooks;
 mod record;
@@ -324,6 +325,86 @@ mod tests {
         )
         .unwrap();
         assert_eq!(none, None);
+    }
+
+    // ---- query hints ----
+
+    const HINT_QUERY: &str = "SELECT g % 10 AS k, count(*) FROM generate_series(1, 1000) g GROUP BY 1";
+
+    /// EXPLAIN is not allowed in a test function, so the plan shape is read from
+    /// the profiler: run the query and take the `plan_id` of its newest record.
+    fn run_plan_id(sql: &str) -> i64 {
+        Spi::run("SET pg_profiler.track = 'all'").unwrap();
+        Spi::run(sql).unwrap();
+        Spi::get_one::<i64>(&format!(
+            "SELECT plan_id FROM pg_profiler() WHERE query LIKE '{}%' ORDER BY seq DESC LIMIT 1",
+            sql.split(" FROM ").next().unwrap()
+        ))
+        .unwrap()
+        .unwrap()
+    }
+
+    fn hint_queryid() -> i64 {
+        run_plan_id(HINT_QUERY);
+        Spi::get_one::<i64>(
+            "SELECT queryid FROM pg_profiler() WHERE query LIKE 'SELECT g % 10 AS k, count(*)%' ORDER BY seq DESC LIMIT 1",
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[pg_test]
+    fn test_hint_changes_plan_and_is_restored() {
+        // hints live in shared memory and a test's transaction is rolled back, so start clean
+        let id = hint_queryid();
+        Spi::run(&format!("SELECT pg_profiler_hint_remove({id})")).unwrap();
+        let before = run_plan_id(HINT_QUERY);
+        // constants do not change a query id, so the other query must differ in structure
+        let other_before = run_plan_id("SELECT g % 7, count(*) FROM generate_series(1, 1000) g GROUP BY 1 HAVING count(*) > 0");
+        let stored = Spi::get_one_with_args::<String>(
+            "SELECT pg_profiler_hint_set($1, 'Enable_HashAgg = off, work_mem = 8MB')",
+            &[pgrx::datum::DatumWithOid::from(id)],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(stored, "enable_hashagg = off, work_mem = 8MB");
+
+        let after = run_plan_id(HINT_QUERY);
+        assert_ne!(before, after, "the hint did not change the plan");
+        // the session's own settings are untouched, and another query keeps its plan
+        assert_eq!(Spi::get_one::<String>("SHOW enable_hashagg").unwrap().as_deref(), Some("on"));
+        assert_eq!(Spi::get_one::<String>("SHOW work_mem").unwrap().as_deref(), Some("4MB"));
+        assert_eq!(
+            other_before,
+            run_plan_id("SELECT g % 7, count(*) FROM generate_series(1, 1000) g GROUP BY 1 HAVING count(*) > 0")
+        );
+
+        let applied = Spi::get_one::<i64>("SELECT applied FROM pg_profiler_hints()").unwrap().unwrap();
+        assert!(applied >= 1, "applied = {applied}");
+
+        // the switch can be turned off, and the hint removed
+        Spi::run("SET pg_profiler.apply_hints = off").unwrap();
+        assert_eq!(run_plan_id(HINT_QUERY), before);
+        Spi::run("RESET pg_profiler.apply_hints").unwrap();
+        assert_eq!(run_plan_id(HINT_QUERY), after);
+        let removed = Spi::get_one_with_args::<bool>(
+            "SELECT pg_profiler_hint_remove($1)",
+            &[pgrx::datum::DatumWithOid::from(id)],
+        )
+        .unwrap();
+        assert_eq!(removed, Some(true));
+        assert_eq!(run_plan_id(HINT_QUERY), before);
+        assert_eq!(Spi::get_one::<i64>("SELECT count(*) FROM pg_profiler_hints()").unwrap(), Some(0));
+    }
+
+    #[pg_test(error = "\"work_mem2\" cannot be used as a hint; only enable_* planner switches and planning cost settings can")]
+    fn test_hint_rejects_other_settings() {
+        Spi::run("SELECT pg_profiler_hint_set(1, 'work_mem2 = 1')").unwrap();
+    }
+
+    #[pg_test(error = "parameter \"enable_hashagg\" requires a Boolean value")]
+    fn test_hint_rejects_bad_values() {
+        Spi::run("SELECT pg_profiler_hint_set(1, 'enable_hashagg = maybe')").unwrap();
     }
 }
 

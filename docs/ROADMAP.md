@@ -499,8 +499,42 @@ noise (about 10 %). That is on the shortest possible statements, but it means th
   reproduced 15/16 on 17 and 14/15 on 18 but only 10/16 on 19; the `enable_*` switches alone
   5 to 8 of 15 or 16. Every miss was silent (the tools reported success), so failure tracking
   has to be our own `plan_id` check. Route (b) is a no-go.
-- **E1 hints:** per-queryid planner switches (the part advice cannot express: aggregation,
-  eager aggregation, Material, Memoize), applied in `planner_hook`. All versions.
+- **E1 hints: done** (version 0.3.0). Per-queryid planner settings (the part advice cannot
+  express: aggregation, eager aggregation, Material, Memoize), applied in `planner_hook`
+  on 17, 18 and 19. As built:
+  - `pg_profiler_hint_set(queryid, 'enable_hashagg = off, ...')`, `pg_profiler_hint_remove(queryid)`,
+    `pg_profiler_hints()` (database, hints, created, times applied). Set and remove need
+    `profiler_admin`; `pg_profiler.apply_hints` is a global kill switch.
+  - Accepted settings: the `enable_*` switches and the planning cost settings (list in the
+    README). Each value is validated by PostgreSQL itself when the hint is set.
+  - The planner hook looks the query id up in a 256-entry table in shared memory (one
+    unlocked read when the table is empty; otherwise a shared lock and a walk over a 4 KB
+    array of keys), opens a GUC nest level, sets the values with `set_config_option` and
+    restores them with `AtEOXact_GUC` afterwards, on errors too (a regress test plans a
+    failing hinted statement and checks the settings are back). No SPI, so no extra
+    queries show up in the profiler (the cost that the `pg_hint_plan` hint table had in the
+    spike).
+  - Stored in shared memory plus `pg_profiler_hints.tsv` in the data directory (written
+    atomically after each change, read at start). Not replicated. Keyed by (database, query id).
+  - Changing a hint invalidates cached plans of the database at commit
+    (`CacheInvalidateRelcacheAll`); a regress test shows a prepared statement with a cached
+    generic plan switching to the hinted plan and back. E2 should do the same after changing
+    advice, since `pg_stash_advice` alone leaves cached plans alone (E0 finding).
+  - The hint table is **not transactional**: a hint set in a transaction that rolls back stays
+    until removed (like the capture rules). Query ids ignore constants and aliases, so a
+    hint covers every constant a query is run with.
+  - Overhead (`pgbench -S -M simple`, 1 client, 10 s runs, 3 rounds, Docker Desktop, PG 18):
+    no hints 7017 tps on average, one hint 6974 (-0.6 %), a full table of 256 hints that
+    match nothing 6554 (-6.6 %, runs between 6244 and 6799). Run-to-run noise here is about
+    5 %, and the lookup itself should cost well under 1 % (a 4 KB scan and a shared lock per
+    planned statement), so read the last figure as unresolved rather than as a cost. A
+    quiet-machine measurement is still owed against the 3 % budget.
+  - Tests: pgrx tests (plan_id changes with the hint and returns after removal, settings do
+    not leak, bad names and values are rejected), the `hints` pg_regress file, and the upgrade
+    test, which now goes 0.1.0 -> 0.2.0 -> 0.3.0 (`sql/pg_profiler--0.2.0--0.3.0.sql`). Green on
+    17, 18 and 19.
+  - Not done: hints from the GUI (E4), hints in the history archive, and a hint that
+    names a plan (that is E2).
 - **E2 forcing:** a record per query id (stored plan, expected `plan_id`, status). Back end by
   what the server has: `pg_stash_advice` on 19, `pg_hint_plan` hint table on 17/18. The stored
   plan is translated to advice or hints in the extension (prototype: `spike/e0/translate.py`).
@@ -553,7 +587,7 @@ what we did about it:
 
 ### Suggested order
 `A → H → D1 (parallel with B) → C → D2 → E0 → E1/E2/E3 → G`, with F slotted in
-wherever OTLP is wanted. A, H, B, C, D1, D2 and E0 are done; E1 (hints) is next.
+wherever OTLP is wanted. A, H, B, C, D1, D2, E0 and E1 are done; E2 (forcing) is next.
 
 ## 6. Cross-cutting concerns
 
