@@ -69,7 +69,7 @@ unsafe extern "C-unwind" fn executor_start(qd: *mut pg_sys::QueryDesc, eflags: c
         }
 
         match PREV_START {
-            Some(prev) => prev(qd, eflags),
+            Some(prev) => super::guard(|| prev(qd, eflags)),
             None => pg_sys::standard_ExecutorStart(qd, eflags),
         }
 
@@ -107,6 +107,7 @@ unsafe extern "C-unwind" fn executor_start(qd: *mut pg_sys::QueryDesc, eflags: c
 
         let plan_id = crate::plan::fingerprint((*qd).plannedstmt);
         crate::plan::capture_new(qd, plan_id);
+        crate::force::observe(pg_sys::MyDatabaseId.to_u32(), (*(*qd).plannedstmt).queryId as _, plan_id);
 
         let (cpu_user_us, cpu_sys_us) = backend::cpu_now();
         backend::push_start(StartInfo {
@@ -136,7 +137,7 @@ unsafe extern "C-unwind" fn executor_run(
 ) {
     unsafe {
         guarded(qd, || match PREV_RUN {
-            Some(prev) => prev(qd, direction, count, execute_once),
+            Some(prev) => super::guard(|| prev(qd, direction, count, execute_once)),
             None => pg_sys::standard_ExecutorRun(qd, direction, count, execute_once),
         })
     }
@@ -151,7 +152,7 @@ unsafe extern "C-unwind" fn executor_run(
 ) {
     unsafe {
         guarded(qd, || match PREV_RUN {
-            Some(prev) => prev(qd, direction, count),
+            Some(prev) => super::guard(|| prev(qd, direction, count)),
             None => pg_sys::standard_ExecutorRun(qd, direction, count),
         })
     }
@@ -161,7 +162,7 @@ unsafe extern "C-unwind" fn executor_run(
 unsafe extern "C-unwind" fn executor_finish(qd: *mut pg_sys::QueryDesc) {
     unsafe {
         guarded(qd, || match PREV_FINISH {
-            Some(prev) => prev(qd),
+            Some(prev) => super::guard(|| prev(qd)),
             None => pg_sys::standard_ExecutorFinish(qd),
         })
     }
@@ -235,7 +236,7 @@ unsafe extern "C-unwind" fn executor_end(qd: *mut pg_sys::QueryDesc) {
             }
         }
         match PREV_END {
-            Some(prev) => prev(qd),
+            Some(prev) => super::guard(|| prev(qd)),
             None => pg_sys::standard_ExecutorEnd(qd),
         }
     }

@@ -108,8 +108,8 @@ can sign in sees everything `profiler_reader` sees.
 unit tests (vitest) and the server's tests, and `scripts/e2e-ui.sh` checks login,
 permissions, the endpoints, the live stream and the admin actions against the demo
 stack, and its `ui` job also waits for the first archived interval and reads the
-Query Store endpoints back. Next in the roadmap is plan forcing
-([docs/ROADMAP.md](docs/ROADMAP.md), phase E2).
+Query Store endpoints back. Next in the roadmap are automatic plan correction and the GUI for
+hints and forcing ([docs/ROADMAP.md](docs/ROADMAP.md), phases E3 and E4).
 
 ## Upgrading
 
@@ -119,7 +119,7 @@ notes say a setting changed). Upgrade scripts live in [`sql/`](sql) and are part
 the package; `scripts/test-upgrade.sh` checks that an upgraded database matches a
 fresh install. **0.2.0** adds the statistics, history and reports (it needs the new
 library; the 0.1.0 SQL objects are unchanged). **0.3.0** adds query hints (also
-only additions, and it needs the new library). To cut a release: bump `version` in
+only additions, and it needs the new library). **0.4.0** adds plan forcing (the same). To cut a release: bump `version` in
 `Cargo.toml`, add `sql/pg_profiler--<old>--<new>.sql`, keep the old install script
 under `tests/upgrade/`, and extend the upgrade test.
 
@@ -360,13 +360,68 @@ SELECT pg_profiler_hint_remove(-4821394710227325418);
 - They help most where plan advice cannot reach: sorted versus hashed aggregation,
   Material, Memoize and (PostgreSQL 19) eager aggregation.
 
+### Plan forcing
+
+Forcing keeps a query on a plan that pg_profiler stored earlier, for example after a
+statistics change made the planner choose a slower one (phase E2). It works on **query
+ids**, like hints, so every set of constants the query is run with gets the plan.
+
+```sql
+-- the stored plans of a query are in pg_profiler_plans() and in the Query Store screens
+SELECT pg_profiler_force(-4821394710227325418, 7133949302048821);   -- query id, plan_id
+SELECT * FROM pg_profiler_forced();       -- status, what was given to the planner, what was seen
+SELECT pg_profiler_unforce(-4821394710227325418);
+-- a plan you kept yourself (for example in the GUI's history), as EXPLAIN (FORMAT JSON) output:
+SELECT pg_profiler_force_plan(-4821394710227325418, 7133949302048821, '[{"Plan": ...}]');
+```
+
+- **What it needs.** The server's own mechanism, loaded at start:
+  - PostgreSQL 19: plan advice, `shared_preload_libraries = 'pg_profiler,pg_plan_advice'`.
+  - PostgreSQL 17 and 18: the `pg_hint_plan` extension (the PGDG packages
+    `postgresql-17-pg-hint-plan` / `postgresql-18-pg-hint-plan`), listed **before**
+    pg_profiler (`shared_preload_libraries = 'pg_hint_plan,pg_profiler'`) and created in
+    each database that uses it (`CREATE EXTENSION pg_hint_plan`). pg_profiler writes the
+    hints to its hint table, `hint_plan.hints`, so the person who forces needs `INSERT` on
+    it; `pg_hint_plan.enable_hint_table` is switched on by pg_profiler only while that
+    one query is analysed, so other queries do not pay for the table lookup.
+  - Without it the functions say what is missing. (pg_hint_plan 1.9 does not reproduce
+    plans well on PostgreSQL 19, so 19 uses the native advice; see the spike notes.)
+- **What is stored.** The plan must be stored as JSON: set `pg_profiler.plan_format = 'json'`
+  (the default is text), then run the query so that the plan is captured, or pass a JSON
+  plan to `pg_profiler_force_plan()`. pg_profiler turns the plan into scan methods and
+  indexes, join methods, join order and semi-join strategy, plus planner switches for what
+  those cannot say (Material, Memoize, hashed versus sorted aggregation, eager aggregation).
+  The directions are written when the plan is forced and are not kept across an upgrade of the
+  server; force again after one.
+- **Is it working?** Neither mechanism reports when it could not follow its directions, so
+  pg_profiler compares the `plan_id` of every tracked execution with the forced one.
+  `pg_profiler_forced()` shows `status`: `pending` (not run yet), `ok`, `mismatch` (the last run
+  had another plan) or `failed`, with the plan that was seen and a reason. After
+  `pg_profiler.force_max_misses` (default 3) runs in a row with another plan the forced plan is
+  given up: it stays listed as `failed` and is no longer applied. Force again to retry.
+  Executions that are not tracked (`pg_profiler.track = 'top'` hides nested statements) are not
+  checked.
+- Changing a forced plan invalidates cached plans of the database when the transaction commits,
+  like hints. A hint on the same query id is applied too; the forced plan's switches win where
+  they overlap. `pg_profiler.apply_hints = off` turns forced plans off as well.
+- Forced plans are stored like hints: shared memory plus `pg_profiler_forces.tsv` in the data
+  directory (not replicated, not transactional, at most 64, at most 2 KB of directions each, the
+  counters start again after a restart). On PostgreSQL 17 and 18 the hint rows in `hint_plan.hints`
+  belong to the database and are replicated; the forced-plan record is what applies them.
+  Forcing and unforcing need `profiler_admin`; `pg_profiler_forced()` shows the directions only to
+  `profiler_reader`.
+- **Limits.** A plan is forced for every set of constants of the query (as in SQL Server's Query
+  Store), which is wrong for queries whose best plan depends on the constants. Parallel plans
+  (`Gather`) are not named, and neither mechanism can say everything (the spike reproduced 16 of
+  16 plans on 19 and 15 of 16 and 14 of 15 on 17 and 18).
+
 ### Roles and privileges
 
 | Who | Can |
 |---|---|
 | anyone | read rows (query text, parameters and event detail of other users' statements show `<insufficient privilege>`) |
 | superuser, `pg_read_all_stats`, **`profiler_reader`** | see all text |
-| **`profiler_admin`** | also `pg_profiler_reset()`, manage capture rules and set or remove query hints |
+| **`profiler_admin`** | also `pg_profiler_reset()`, manage capture rules, set or remove query hints, and force or unforce plans |
 
 `profiler_reader` and `profiler_admin` are created by `CREATE EXTENSION`; grant
 `profiler_reader` to the account a monitoring tool uses. The SQL surface
@@ -381,7 +436,8 @@ SELECT pg_profiler_hint_remove(-4821394710227325418);
 | `pg_profiler.track_utility` | `on` | superuser | Record DDL and other utility commands |
 | `pg_profiler.track_events` | `on` | superuser | Record events (logins, deadlocks, ...) |
 | `pg_profiler.track_running` | `on` | superuser | Publish each backend's running statement |
-| `pg_profiler.apply_hints` | `on` | superuser | Apply the query hints from `pg_profiler_hint_set()` |
+| `pg_profiler.apply_hints` | `on` | superuser | Apply the query hints and forced plans |
+| `pg_profiler.force_max_misses` | `3` | superuser | Give up a forced plan after this many runs in a row with another plan (`0` = never) |
 | `pg_profiler.sample_rate` | `1.0` | superuser | Fraction (0–1) of top-level statements recorded. Nested statements follow their parent's decision |
 | `pg_profiler.min_duration_ms` | `0` | superuser | Do not record successful statements faster than this. Errors are always recorded |
 | `pg_profiler.capture_params` | `off` | superuser | Record bind parameter values. **Sensitive**: may contain personal data |
@@ -414,7 +470,7 @@ Memory: everything is allocated once at server start. A statement slot is 336
 bytes + `max_query_len` + `max_param_len`; an event slot is 160 bytes +
 `event_detail_len`; a plan slot is 88 bytes + `max_plan_len` + `max_query_len`;
 the running view costs `max_connections` × (about 70 bytes + `running_query_len`);
-the table of plans already seen is 128 KB; the hint table is about 150 KB; the statistics keep four intervals of
+the table of plans already seen is 128 KB; the hint table is about 150 KB and the forced plans about 150 KB; the statistics keep four intervals of
 `stats_entries` entries of 488 bytes plus one `stats_text_len` text per entry
 (and 48 bytes of wait counters per backend). With the defaults that is about
 24 MB + 4.4 MB + 5 MB + 0.1 MB + 15 MB.
@@ -454,6 +510,7 @@ docker compose run --rm builder cargo pgrx test pg19
 
 # Top-level behaviour tests (tests/pg_regress), with the library preloaded
 docker compose run --rm builder bash scripts/regress.sh 18
+# (the script preloads pg_hint_plan on 17 and 18, and pg_plan_advice on 19, for the forcing tests)
 
 # Build the extension into a Postgres image and run it
 docker compose up --build db

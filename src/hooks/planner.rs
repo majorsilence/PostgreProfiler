@@ -13,6 +13,8 @@ use std::panic::AssertUnwindSafe;
 
 use super::executor::error_sqlstate;
 
+use super::guard;
+
 static mut PREV_PLANNER: pg_sys::planner_hook_type = None;
 
 pub fn install() {
@@ -38,14 +40,14 @@ unsafe fn plan_chained(
     unsafe {
         #[cfg(feature = "pg19")]
         match PREV_PLANNER {
-            Some(prev) => prev(parse, query_string, cursor_options, bound_params, explain),
+            Some(prev) => guard(|| prev(parse, query_string, cursor_options, bound_params, explain)),
             None => pg_sys::standard_planner(parse, query_string, cursor_options, bound_params, explain),
         }
         #[cfg(not(feature = "pg19"))]
         {
             let () = explain;
             match PREV_PLANNER {
-                Some(prev) => prev(parse, query_string, cursor_options, bound_params),
+                Some(prev) => guard(|| prev(parse, query_string, cursor_options, bound_params)),
                 None => pg_sys::standard_planner(parse, query_string, cursor_options, bound_params),
             }
         }
@@ -97,16 +99,24 @@ unsafe fn planner_impl(
     unsafe {
         // A hint for this query id: plan with its settings, then put the old ones back.
         // PG 19's EXPLAIN state is a raw pointer, so the closure takes the values by copy.
-        let hint = if gucs::APPLY_HINTS.get() && (*parse).queryId != 0 {
-            crate::hints::lookup(pg_sys::MyDatabaseId.to_u32(), (*parse).queryId as _)
+        // A forced plan adds its own settings (and the directions for the plan) after the
+        // hint's, so they win where both name the same setting.
+        let mut list: Vec<(String, String)> = Vec::new();
+        if gucs::APPLY_HINTS.get() && (*parse).queryId != 0 {
+            let (db, qid) = (pg_sys::MyDatabaseId.to_u32(), (*parse).queryId as _);
+            if let Some(h) = crate::hints::lookup(db, qid) {
+                list.extend(h.settings[..h.count].iter().map(|s| (s.name().to_string(), s.value().to_string())));
+            }
+            if let Some(f) = crate::force::lookup(db, qid) {
+                list.extend(f);
+            }
+        }
+        if list.is_empty() {
+            planner_timed(parse, query_string, cursor_options, bound_params, explain)
         } else {
-            None
-        };
-        match hint {
-            None => planner_timed(parse, query_string, cursor_options, bound_params, explain),
-            Some(h) => crate::hints::with_settings(&h, pg_sys::DEBUG1 as i32, || {
+            crate::hints::with_guc_list(&list, pg_sys::DEBUG1 as i32, || {
                 planner_timed(parse, query_string, cursor_options, bound_params, explain)
-            }),
+            })
         }
     }
 }

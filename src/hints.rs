@@ -174,7 +174,7 @@ pub fn format(settings: &[Setting]) -> String {
     s
 }
 
-fn to_settings(list: &[(String, String)]) -> ([Setting; MAX_SETTINGS], usize) {
+pub fn to_settings(list: &[(String, String)]) -> ([Setting; MAX_SETTINGS], usize) {
     let mut out = [Setting::empty(); MAX_SETTINGS];
     for (i, (n, v)) in list.iter().enumerate() {
         out[i].name[..n.len()].copy_from_slice(n.as_bytes());
@@ -333,7 +333,9 @@ pub unsafe fn set_guc(name: &str, value: &str, elevel: i32) -> bool {
         pg_sys::set_config_option(
             n.as_ptr(),
             v.as_ptr(),
-            pg_sys::GucContext::PGC_USERSET,
+            // stored by an administrator, so applied with that privilege (also for
+            // settings of other modules that only a superuser may change)
+            pg_sys::GucContext::PGC_SUSET,
             pg_sys::GucSource::PGC_S_SESSION,
             pg_sys::GucAction::GUC_ACTION_SAVE,
             true,
@@ -343,13 +345,14 @@ pub unsafe fn set_guc(name: &str, value: &str, elevel: i32) -> bool {
     }
 }
 
-/// Run `f` with the settings applied; the previous values are restored afterwards.
-pub unsafe fn with_settings<R>(a: &Applied, elevel: i32, f: impl FnOnce() -> R) -> R {
+/// Run `f` with the settings applied (a hint, plus a forced plan's settings); the previous
+/// values are restored afterwards, also when `f` fails.
+pub unsafe fn with_guc_list<R>(list: &[(String, String)], elevel: i32, f: impl FnOnce() -> R) -> R {
     use pgrx::prelude::*;
     unsafe {
         let level = pg_sys::NewGUCNestLevel();
-        for s in &a.settings[..a.count] {
-            set_guc(s.name(), s.value(), elevel);
+        for (n, v) in list {
+            set_guc(n, v, elevel);
         }
         PgTryBuilder::new(std::panic::AssertUnwindSafe(f))
             .finally(move || pg_sys::AtEOXact_GUC(true, level))

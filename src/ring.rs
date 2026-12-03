@@ -3,7 +3,7 @@
 //! seen, all carved out of one `ShmemInitStruct("pg_profiler")` area.
 //!
 //! ```text
-//! [ statement ring ][ event ring ][ plan ring ][ running slots ][ rules block ][ hints block ][ seen plans ][ stats ]
+//! [ statement ring ][ event ring ][ plan ring ][ running slots ][ rules block ][ hints block ][ forced plans ][ seen plans ][ stats ]
 //! ring = RingHeader (64 bytes) + capacity slots
 //! slot = record + payload_cap bytes of inline payload (query text, params, ...)
 //! ```
@@ -20,7 +20,7 @@
 
 use crate::gucs;
 use crate::record::{EventRecord, PlanRecord, TraceRecord};
-use crate::{hints, rules, running};
+use crate::{force, hints, rules, running};
 use pgrx::pg_sys;
 use pgrx::prelude::*;
 use std::marker::PhantomData;
@@ -73,6 +73,7 @@ struct Shared {
     running: *mut u8,
     rules: *mut u8,
     hints: *mut u8,
+    forces: *mut u8,
     seen: *mut AtomicU64,
     stats: *mut u8,
     locks: *mut pg_sys::LWLockPadded,
@@ -85,6 +86,7 @@ static mut SHARED: Shared = Shared {
     running: ptr::null_mut(),
     rules: ptr::null_mut(),
     hints: ptr::null_mut(),
+    forces: ptr::null_mut(),
     seen: ptr::null_mut(),
     stats: ptr::null_mut(),
     locks: ptr::null_mut(),
@@ -112,6 +114,7 @@ struct Layout {
     run_off: usize,
     rules_off: usize,
     hints_off: usize,
+    forces_off: usize,
     seen_off: usize,
     stats_off: usize,
     total: usize,
@@ -136,7 +139,8 @@ impl Layout {
         let run_size = running::region_size();
         let rules_off = run_off + run_size;
         let hints_off = align8(rules_off + rules::BLOCK_SIZE);
-        let seen_off = align8(hints_off + hints::BLOCK_SIZE);
+        let forces_off = align8(hints_off + hints::BLOCK_SIZE);
+        let seen_off = align8(forces_off + force::BLOCK_SIZE);
         let stats_off = align8(seen_off + SEEN_SLOTS * 8);
         let total = stats_off + crate::stats::region_size();
         Layout {
@@ -152,6 +156,7 @@ impl Layout {
             run_off,
             rules_off,
             hints_off,
+            forces_off,
             seen_off,
             stats_off,
             total,
@@ -225,6 +230,7 @@ unsafe extern "C-unwind" fn shmem_startup() {
             running::init(base.add(l.run_off));
             rules::init(base.add(l.rules_off));
             hints::init(base.add(l.hints_off));
+            force::init(base.add(l.forces_off));
         }
         SHARED = Shared {
             stmt: base.add(l.stmt_off) as *mut RingHeader,
@@ -233,6 +239,7 @@ unsafe extern "C-unwind" fn shmem_startup() {
             running: base.add(l.run_off),
             rules: base.add(l.rules_off),
             hints: base.add(l.hints_off),
+            forces: base.add(l.forces_off),
             seen: base.add(l.seen_off) as *mut AtomicU64,
             stats: base.add(l.stats_off),
             locks: pg_sys::GetNamedLWLockTranche(SHMEM_NAME.as_ptr()),
@@ -264,6 +271,10 @@ pub fn rules_region() -> *mut u8 {
 
 pub fn hints_region() -> *mut u8 {
     shared().hints
+}
+
+pub fn forces_region() -> *mut u8 {
+    shared().forces
 }
 
 pub fn stats_region() -> *mut u8 {

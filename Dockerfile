@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 #
 # Stages:
-#   toolchain - Rust + cargo-pgrx + Postgres 17, 18 and 19 server/dev packages.
+#   toolchain - Rust + cargo-pgrx + Postgres 17, 18 and 19 server/dev packages,
+#               and pg_hint_plan for 17 and 18 (the plan forcing tests use it).
 #               No source; used by the compose "builder" service with the repo
 #               bind-mounted for compile/lint/test.
 #   build     - compiles and packages the extension for PG_MAJOR.
@@ -28,7 +29,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       postgresql-17 postgresql-server-dev-17 \
       postgresql-18 postgresql-server-dev-18 \
-      postgresql-19 postgresql-server-dev-19 \
+      postgresql-19 postgresql-server-dev-19       postgresql-17-pg-hint-plan postgresql-18-pg-hint-plan \
  && rm -rf /var/lib/apt/lists/*
 
 # Postgres refuses to run as root, and `cargo pgrx test/run` starts it, so

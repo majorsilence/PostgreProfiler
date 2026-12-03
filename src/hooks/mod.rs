@@ -4,8 +4,23 @@
 use pgrx::prelude::*;
 
 pub mod executor;
+#[cfg(any(feature = "pg17", feature = "pg18"))]
+mod parse;
 mod planner;
 mod utility;
+
+/// Call a chained hook (a function pointer saved from another extension).
+///
+/// A Postgres error raised in C code unwinds with `longjmp`, which would skip the Rust
+/// frames of the `try` blocks around the call (the planner and executor hooks catch errors to
+/// record them). Through this boundary the error comes back as a Rust panic that those blocks
+/// see. Calls of the pgrx bindings (`standard_planner` and the like) are guarded already.
+///
+/// # Safety
+/// As for any call into Postgres code.
+pub unsafe fn guard<R>(f: impl FnOnce() -> R) -> R {
+    unsafe { pg_sys::ffi::pg_guard_ffi_boundary(f) }
+}
 
 /// Slice of `source` that belongs to the statement at `loc`/`len`
 /// (`PlannedStmt.stmt_location` / `stmt_len`). `-1`/`0` mean "the whole
@@ -118,6 +133,8 @@ pub fn install() {
         pg_sys::EnableQueryId();
     }
     crate::events::install();
+    #[cfg(any(feature = "pg17", feature = "pg18"))]
+    parse::install();
     planner::install();
     executor::install();
     utility::install();

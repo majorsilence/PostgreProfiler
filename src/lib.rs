@@ -3,6 +3,7 @@ use pgrx::prelude::*;
 mod archiver;
 mod backend;
 mod events;
+mod force;
 mod gucs;
 mod hints;
 mod plan;
@@ -15,6 +16,7 @@ mod sampler;
 mod sql;
 mod sql_stats;
 mod stats;
+mod translate;
 
 ::pgrx::pg_module_magic!(name, version);
 

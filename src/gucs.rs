@@ -68,6 +68,7 @@ pub static STATS_ENTRIES: GucSetting<i32> = GucSetting::<i32>::new(5000);
 pub static STATS_TEXT_LEN: GucSetting<i32> = GucSetting::<i32>::new(1024);
 pub static WAIT_SAMPLE_MS: GucSetting<i32> = GucSetting::<i32>::new(10);
 pub static APPLY_HINTS: GucSetting<bool> = GucSetting::<bool>::new(true);
+pub static FORCE_MAX_MISSES: GucSetting<i32> = GucSetting::<i32>::new(3);
 pub static ARCHIVE: GucSetting<bool> = GucSetting::<bool>::new(true);
 /// Unset means "postgres".
 pub static ARCHIVE_DATABASE: GucSetting<Option<std::ffi::CString>> =
@@ -77,10 +78,20 @@ pub static MAX_ARCHIVE_SIZE_MB: GucSetting<i32> = GucSetting::<i32>::new(1024);
 pub static MAX_PLANS_PER_QUERY: GucSetting<i32> = GucSetting::<i32>::new(20);
 
 pub fn register() {
+    GucRegistry::define_int_guc(
+        c"pg_profiler.force_max_misses",
+        c"Gives up a forced plan after this many executions in a row with another plan.",
+        c"0 never gives up. A forced plan that is given up stays listed with status failed.",
+        &FORCE_MAX_MISSES,
+        0,
+        1_000_000,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
     GucRegistry::define_bool_guc(
         c"pg_profiler.apply_hints",
-        c"Applies the planner hints stored with pg_profiler_hint_set().",
-        c"Turn off to plan every query without hints.",
+        c"Applies the planner hints and forced plans stored in pg_profiler.",
+        c"Turn off to plan every query without hints or forced plans.",
         &APPLY_HINTS,
         GucContext::Suset,
         GucFlags::default(),

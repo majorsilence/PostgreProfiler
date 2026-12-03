@@ -535,10 +535,49 @@ noise (about 10 %). That is on the shortest possible statements, but it means th
     17, 18 and 19.
   - Not done: hints from the GUI (E4), hints in the history archive, and a hint that
     names a plan (that is E2).
-- **E2 forcing:** a record per query id (stored plan, expected `plan_id`, status). Back end by
-  what the server has: `pg_stash_advice` on 19, `pg_hint_plan` hint table on 17/18. The stored
-  plan is translated to advice or hints in the extension (prototype: `spike/e0/translate.py`).
-  Verify by the `plan_id` of new executions; un-force on mismatch or clear slowdown.
+- **E2 forcing: done** (version 0.4.0). A record per `(database, query id)`: the expected
+  `plan_id`, the directions that produce it, and what was observed since. As built:
+  - `pg_profiler_force(queryid, plan_id)` takes the stored plan from the plan buffer (it must
+    be JSON: `pg_profiler.plan_format = 'json'`), `pg_profiler_force_plan(queryid, plan_id, plan)`
+    takes a JSON plan from the caller (for the GUI's history archive, which outlives the buffer),
+    `pg_profiler_unforce(queryid)`, and `pg_profiler_forced()` (status, directions, switches,
+    counts, last observed plan, reason). `profiler_admin` forces; `profiler_reader` sees the
+    directions. `pg_profiler.apply_hints = off` turns forcing off too.
+  - The translator is `src/translate.rs`, the Rust port of the spike's `translate.py`
+    (serde_json): PG 19 plan advice (join order, join and semi-join methods, scans) or
+    `pg_hint_plan` hints (scans, join methods, `Leading`), plus planner switches for what
+    neither names. Names are quoted when needed and partition scans use the parent's name; index
+    names get their schema for advice. Unit tests cover the translation.
+  - **PG 19:** the advice and the switches are set as settings (`pg_plan_advice.advice`) while the
+    query is planned, through the same machinery as E1 hints; `pg_stash_advice` is not needed.
+    `pg_plan_advice` itself checks the advice when the plan is forced.
+  - **PG 17 and 18:** the hints go to `hint_plan.hints` (by query id) when forcing, and a new
+    post-parse-analyze hook (`src/hooks/parse.rs`) switches `pg_hint_plan.enable_hint_table` on
+    around the previous hook for a forced query id. That is needed because `pg_hint_plan` reads its
+    hints while a statement is analysed, not when it is planned (a first version that only set it in
+    the planner hook did not work). pg_profiler must be listed **after** `pg_hint_plan`. Every other
+    query keeps `enable_hint_table` off, so there is no extra query per statement.
+  - **Verification** (`force::observe`, called where `plan_id` is computed): every tracked execution is
+    compared with the expected `plan_id`; `pg_profiler.force_max_misses` (default 3) misses in a row
+    mark the forced plan `failed` and stop applying it. This replaces tool feedback, which the spike
+    found to be wrong.
+  - The table (64 records, 2 KB of directions each, about 150 KB) lives in shared memory and in
+    `pg_profiler_forces.tsv`; not transactional, not replicated; cached plans are invalidated like for
+    hints. A regress test shows a prepared statement with a generic plan switching to the forced plan and back.
+  - A bug found on the way: a hook chained to another extension's hook (pg_hint_plan here, or
+    pg_stat_statements) lost its error handling, because errors raised in C code by the chained function
+    skipped the Rust `try` blocks (planner errors were not recorded and `backend::leave` did not run).
+    The chained calls now go through `pg_guard_ffi_boundary` (`hooks::guard`) in the planner, executor
+    and utility hooks. The regress suite now runs with `pg_hint_plan` preloaded on 17 and 18 and
+    `pg_plan_advice` on 19, which exercises it.
+  - Tests: translator unit tests; the `forcing` pg_regress file, with the same output on 17, 18 and 19
+    (a scan, a join and an aggregation forced and reproduced, prepared statements, a forced plan that
+    cannot be produced being given up, bad input, privileges, the kill switch); the upgrade test now goes
+    0.1.0 -> 0.2.0 -> 0.3.0 -> 0.4.0 (`sql/pg_profiler--0.3.0--0.4.0.sql`). Green on 17, 18 and 19.
+  - The toolchain image now installs `pg_hint_plan` for 17 and 18 (the runtime image does not).
+  - Not done: the slowdown check ("un-force on a clear slowdown": E3 will compare timings of the forced
+    plan with the old one), a GUI (E4), forced plans in the history archive, text plans (they must be
+    JSON), parallel (`Gather`) plans, cleaning up records of dropped databases, and forcing on a standby.
 - **E3 automatic plan correction:** Regressed report + E2, verified and reverted if it did not help.
 - **E4 GUI:** force and un-force on the plan list of a query, queries with forced plans, status.
 - *Risk:* the spike removed the largest one. Left: cached plans are not affected by a changed
@@ -587,7 +626,7 @@ what we did about it:
 
 ### Suggested order
 `A → H → D1 (parallel with B) → C → D2 → E0 → E1/E2/E3 → G`, with F slotted in
-wherever OTLP is wanted. A, H, B, C, D1, D2, E0 and E1 are done; E2 (forcing) is next.
+wherever OTLP is wanted. A, H, B, C, D1, D2, E0, E1 and E2 are done; E3 (automatic correction) is next.
 
 ## 6. Cross-cutting concerns
 

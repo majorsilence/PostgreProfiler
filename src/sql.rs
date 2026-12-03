@@ -1,7 +1,7 @@
 //! SQL-facing functions and views.
 
 use crate::record::{c_bytes, cmd, copy_into, event, plan_reason, EventRecord, PlanRecord, TraceRecord};
-use crate::{gucs, hints, ring, rules, running};
+use crate::{force, gucs, hints, ring, rules, running, translate};
 use pgrx::prelude::*;
 
 /// Version of the SQL surface that clients (the GUI) can rely on. Bumped on
@@ -709,6 +709,195 @@ fn pg_profiler_hints_rows() -> TableIterator<
     }))
 }
 
+/// The stored plan (JSON) of a query, newest first.
+fn stored_json_plan(queryid: i64, plan_id: i64) -> String {
+    let dbid = unsafe { pg_sys::MyDatabaseId }.to_u32();
+    let mut as_text = false;
+    for (r, payload) in ring::plan_ring().newest(usize::MAX) {
+        if r.dbid != dbid || r.queryid != queryid || r.plan_id != plan_id || r.plan_len == 0 {
+            continue;
+        }
+        if r.format == 1 {
+            let n = (r.plan_len as usize).min(payload.len());
+            return String::from_utf8_lossy(&payload[..n]).into_owned();
+        }
+        as_text = true;
+    }
+    if as_text {
+        error!(
+            "plan {plan_id} of query {queryid} is stored as text; forcing needs JSON. \
+             Set pg_profiler.plan_format = 'json' and run the query again, or pass the plan to pg_profiler_force_plan()"
+        );
+    }
+    error!(
+        "plan {plan_id} of query {queryid} is not stored in this database (the plan buffer holds only recent plans); \
+         pass the plan to pg_profiler_force_plan()"
+    );
+}
+
+/// An index name with its schema, as plan advice wants it.
+fn qualified_index(name: &str) -> String {
+    let Ok(c) = std::ffi::CString::new(name) else { return translate::ident(name) };
+    unsafe {
+        let oid = pg_sys::RelnameGetRelid(c.as_ptr());
+        if oid == pg_sys::InvalidOid {
+            return translate::ident(name);
+        }
+        match name_of(pg_sys::get_namespace_name(pg_sys::get_rel_namespace(oid))) {
+            Some(schema) => format!("{}.{}", translate::ident(&schema), translate::ident(name)),
+            None => translate::ident(name),
+        }
+    }
+}
+
+fn hint_table_exists() -> bool {
+    Spi::get_one::<bool>("SELECT to_regclass('hint_plan.hints') IS NOT NULL").ok().flatten().unwrap_or(false)
+}
+
+fn force_with(queryid: i64, plan_id: i64, plan: &str) -> String {
+    ring::ensure_ready();
+    if let Err(msg) = force::check_available() {
+        error!("{msg}");
+    }
+    let plan = translate::parse_plan(plan).unwrap_or_else(|m| error!("{m}"));
+    let pg19 = force::current_backend() == force::ADVICE;
+    let switches = translate::switches(&plan, pg19);
+    let text = if pg19 { translate::advice(&plan, &qualified_index) } else { translate::hints(&plan) };
+    if text.is_empty() {
+        error!("this plan has nothing that can be forced (no scans or joins of tables)");
+    }
+    // Let PostgreSQL check the switches, and plan advice its own syntax, now.
+    unsafe {
+        let level = pg_sys::NewGUCNestLevel();
+        for (n, v) in &switches {
+            hints::set_guc(n, v, pg_sys::ERROR as _);
+        }
+        if pg19 {
+            hints::set_guc("pg_plan_advice.advice", &text, pg_sys::ERROR as _);
+        }
+        pg_sys::AtEOXact_GUC(true, level);
+    }
+    let dbid = unsafe { pg_sys::MyDatabaseId }.to_u32();
+    if !pg19 {
+        if !hint_table_exists() {
+            error!("the pg_hint_plan hint table is missing in this database: run CREATE EXTENSION pg_hint_plan");
+        }
+        // Our own earlier row goes; a row that somebody else wrote for this query is left alone
+        // (and the insert then fails on the unique key).
+        if force::list().iter().any(|f| f.dbid == dbid && f.queryid == queryid) {
+            Spi::run(&format!("DELETE FROM hint_plan.hints WHERE query_id = {queryid} AND application_name = ''"))
+                .unwrap_or_else(|e| error!("{e}"));
+        }
+        Spi::run(&format!(
+            "INSERT INTO hint_plan.hints (query_id, application_name, hints) VALUES ({queryid}, '', {})",
+            pgrx::spi::quote_literal(&text)
+        ))
+        .unwrap_or_else(|e| error!("could not store the hints: {e}"));
+    }
+    if let Err(msg) = force::set(dbid, queryid, plan_id, force::current_backend(), &switches, &text) {
+        error!("{msg}");
+    }
+    unsafe { pg_sys::CacheInvalidateRelcacheAll() };
+    let sw: Vec<String> = switches.iter().map(|(n, v)| format!("{n} = {v}")).collect();
+    if sw.is_empty() {
+        text
+    } else {
+        format!("{text} [{}]", sw.join(", "))
+    }
+}
+
+/// Keep the query with this query id on the stored plan with this `plan_id` (the plan must
+/// still be in the plan buffer and stored as JSON, see `pg_profiler.plan_format`). Returns
+/// the directions given to the planner. Needs plan advice (PostgreSQL 19, `pg_plan_advice`
+/// preloaded) or `pg_hint_plan` (17 and 18). Cached plans are invalidated when the
+/// transaction commits.
+#[pg_extern]
+fn pg_profiler_force(queryid: i64, plan_id: i64) -> String {
+    ring::ensure_ready();
+    let plan = stored_json_plan(queryid, plan_id);
+    force_with(queryid, plan_id, &plan)
+}
+
+/// The same, from a plan given as `EXPLAIN (FORMAT JSON)` output, for example one that the
+/// GUI kept in its history archive. `plan_id` is the plan's `plan_id` as pg_profiler reports it.
+#[pg_extern]
+fn pg_profiler_force_plan(queryid: i64, plan_id: i64, plan: &str) -> String {
+    force_with(queryid, plan_id, plan)
+}
+
+/// Stop forcing the plan of a query id in this database. Returns false if none was forced.
+#[pg_extern]
+fn pg_profiler_unforce(queryid: i64) -> bool {
+    ring::ensure_ready();
+    let dbid = unsafe { pg_sys::MyDatabaseId }.to_u32();
+    let removed = force::remove(dbid, queryid);
+    if removed {
+        if force::current_backend() == force::HINT_PLAN && hint_table_exists() {
+            Spi::run(&format!("DELETE FROM hint_plan.hints WHERE query_id = {queryid} AND application_name = ''"))
+                .unwrap_or_else(|e| error!("{e}"));
+        }
+        unsafe { pg_sys::CacheInvalidateRelcacheAll() };
+    }
+    removed
+}
+
+/// Forced plans, with what has been observed since: `pending` until the query has run,
+/// then `ok`, `mismatch` (the last run had another plan) or `failed` (given up).
+#[pg_extern(name = "pg_profiler_forced")]
+#[allow(clippy::type_complexity)]
+fn pg_profiler_forced_rows() -> TableIterator<
+    'static,
+    (
+        name!(dbid, pg_sys::Oid),
+        name!(database, Option<String>),
+        name!(queryid, i64),
+        name!(plan_id, i64),
+        name!(backend, String),
+        name!(status, String),
+        name!(directions, String),
+        name!(switches, String),
+        name!(created, Option<TimestampWithTimeZone>),
+        name!(applied, i64),
+        name!(matched, i64),
+        name!(missed, i64),
+        name!(observed_plan_id, Option<i64>),
+        name!(checked, Option<TimestampWithTimeZone>),
+        name!(reason, Option<String>),
+    ),
+> {
+    ring::ensure_ready();
+    let vis = visibility();
+    TableIterator::new(force::list().into_iter().map(move |f| {
+        let status = f.status();
+        let reason = match status {
+            "failed" => Some(format!(
+                "the planner produced plan {} instead of {} in {} runs in a row, so the directions are no longer applied",
+                f.observed, f.plan_id, f.streak
+            )),
+            "mismatch" => Some(format!("the last run had plan {} instead of {}", f.observed, f.plan_id)),
+            _ => None,
+        };
+        let visible = vis.sees_all;
+        (
+            pg_sys::Oid::from(f.dbid),
+            name_of(unsafe { pg_sys::get_database_name(pg_sys::Oid::from(f.dbid)) }),
+            f.queryid,
+            f.plan_id,
+            force::backend_name(f.backend).to_string(),
+            status.to_string(),
+            if visible { f.text.clone() } else { MASKED.to_string() },
+            hints::format(&f.switches),
+            if f.created == 0 { None } else { ts(f.created) },
+            f.applied as i64,
+            f.matched as i64,
+            f.missed as i64,
+            if f.observed == 0 { None } else { Some(f.observed) },
+            if f.checked == 0 { None } else { ts(f.checked) },
+            reason,
+        )
+    }))
+}
+
 extension_sql!(
     r#"
 DO $$
@@ -729,12 +918,18 @@ REVOKE ALL ON FUNCTION pg_profiler_hint_set(bigint, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION pg_profiler_hint_remove(bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION pg_profiler_hint_set(bigint, text) TO profiler_admin;
 GRANT EXECUTE ON FUNCTION pg_profiler_hint_remove(bigint) TO profiler_admin;
+REVOKE ALL ON FUNCTION pg_profiler_force(bigint, bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pg_profiler_force_plan(bigint, bigint, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pg_profiler_unforce(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION pg_profiler_force(bigint, bigint) TO profiler_admin;
+GRANT EXECUTE ON FUNCTION pg_profiler_force_plan(bigint, bigint, text) TO profiler_admin;
+GRANT EXECUTE ON FUNCTION pg_profiler_unforce(bigint) TO profiler_admin;
 GRANT EXECUTE ON FUNCTION pg_profiler_reset() TO profiler_admin;
 GRANT EXECUTE ON FUNCTION pg_profiler_rule_add(text, text, text, float8, text, bool) TO profiler_admin;
 GRANT EXECUTE ON FUNCTION pg_profiler_rule_remove(int) TO profiler_admin;
 "#,
     name = "roles_and_grants",
-    requires = [pg_profiler_reset, pg_profiler_rule_add, pg_profiler_rule_remove, pg_profiler_hint_set, pg_profiler_hint_remove, pg_profiler_hints_rows]
+    requires = [pg_profiler_reset, pg_profiler_rule_add, pg_profiler_rule_remove, pg_profiler_hint_set, pg_profiler_hint_remove, pg_profiler_hints_rows, pg_profiler_force, pg_profiler_force_plan, pg_profiler_unforce, pg_profiler_forced_rows]
 );
 
 extension_sql!(

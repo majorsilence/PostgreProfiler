@@ -38,7 +38,7 @@ unsafe fn chain(
     unsafe {
         match PREV_UTILITY {
             Some(prev) => {
-                prev(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc)
+                super::guard(|| prev(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc))
             }
             None => pg_sys::standard_ProcessUtility(
                 pstmt,
