@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { session } from '../api'
 import Chart from '../components/Chart.vue'
 import PlanDiffView from '../components/PlanDiffView.vue'
 import PlanView from '../components/PlanView.vue'
 import RangePicker from '../components/RangePicker.vue'
 import StoreNotice from '../components/StoreNotice.vue'
 import { compact, palette, type Series } from '../lib/chart'
+import { control, forcedStatusText, gain, tone, type QueryControl } from '../lib/control'
 import { formatDateTime, formatMs } from '../lib/format'
 import { store, type PlanInfo, type PlanSample, type PlanText, type QueryInterval } from '../lib/qs'
 import { bucketSeconds } from '../lib/range'
@@ -139,6 +141,64 @@ async function compare() {
   }
 }
 
+// ---- plan control: the forced plan, the hint and the correction attempts of this query
+const ctl = ref<QueryControl | null>(null)
+const hintText = ref('')
+const ctlMessage = ref('')
+const busy = ref(false)
+const canAdmin = computed(() => session.me?.role === 'admin' && session.me.admin_enabled)
+const forcedId = computed(() => (ctl.value?.forced ? String(ctl.value.forced.plan_id) : null))
+
+async function loadControl() {
+  try {
+    ctl.value = await control.query(dbid.value, queryid.value)
+    hintText.value = ctl.value.hint?.hints ?? ''
+  } catch {
+    ctl.value = null // an older extension, or no connection: the page works without it
+  }
+}
+watch([dbid, queryid], () => {
+  ctlMessage.value = ''
+  loadControl()
+}, { immediate: true })
+
+async function act(label: string, fn: () => Promise<string | void>) {
+  ctlMessage.value = ''
+  busy.value = true
+  try {
+    const extra = await fn()
+    ctlMessage.value = extra ? `${label} ${extra}` : label
+  } catch (e) {
+    ctlMessage.value = e instanceof Error ? e.message : 'failed'
+  } finally {
+    busy.value = false
+    await loadControl()
+  }
+}
+
+function forcePlan(p: PlanInfo) {
+  const replacing = ctl.value?.forced ? ` This replaces the forced plan …${short(ctl.value.forced.plan_id)}.` : ''
+  if (!window.confirm(`Force plan …${short(p.plan_id)} for this query?${replacing} The planner is given directions that produce this plan until it is un-forced.`)) return
+  act(`Plan …${short(p.plan_id)} is forced.`, async () => {
+    const r = await control.force(dbid.value, queryid.value, p.plan_id)
+    return `Directions: ${r.directions}`
+  })
+}
+function unforce() {
+  if (!window.confirm('Stop forcing the plan of this query? The planner chooses freely again.')) return
+  act('The plan is no longer forced.', async () => {
+    await control.unforce(dbid.value, queryid.value)
+  })
+}
+const saveHint = () =>
+  act('The hint is set:', async () => (await control.setHint(dbid.value, queryid.value, hintText.value)).hints)
+function removeHint() {
+  if (!window.confirm('Remove the hint of this query?')) return
+  act('The hint was removed.', async () => {
+    await control.removeHint(dbid.value, queryid.value)
+  })
+}
+
 const sorted = computed(() => [...history.value].sort((x, y) => y.interval_start.localeCompare(x.interval_start)))
 </script>
 
@@ -152,6 +212,50 @@ const sorted = computed(() => [...history.value].sort((x, y) => y.interval_start
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <pre class="sql" v-if="text">{{ text }}</pre>
     <p v-else-if="!loading" class="muted">The text of this statement is not available (it was not cached when the interval closed).</p>
+
+    <div class="card control" v-if="ctl && (ctl.features.forcing || ctl.features.hints)">
+      <h2 class="inline-h">Plan control</h2>
+      <p v-if="ctlMessage" class="notice" role="status">{{ ctlMessage }}</p>
+      <template v-if="ctl.features.forcing">
+        <p v-if="ctl.forced">
+          Plan <code :title="ctl.forced.directions">…{{ short(ctl.forced.plan_id) }}</code> is forced
+          ({{ ctl.forced.backend }}) since {{ formatDateTime(ctl.forced.created) }}:
+          <span class="state" :class="tone(ctl.forced.status)">{{ ctl.forced.status }}</span>
+          <span class="muted"> {{ forcedStatusText(ctl.forced) }} · applied {{ ctl.forced.applied }} times, {{ ctl.forced.matched }} runs with it, {{ ctl.forced.missed }} without</span>
+          <button v-if="canAdmin" class="link" :disabled="busy" @click="unforce">Un-force</button>
+        </p>
+        <p v-else class="muted">No plan is forced.<span v-if="canAdmin"> Use <b>Force</b> next to a plan below to keep the query on it.</span></p>
+      </template>
+      <template v-if="ctl.features.hints">
+        <form v-if="canAdmin" class="hint-form" @submit.prevent="saveHint">
+          <label for="hint">Hint</label>
+          <input id="hint" v-model="hintText" placeholder="planner settings for this query, e.g. enable_nestloop = off, random_page_cost = 1.1" />
+          <button class="primary" :disabled="busy || !hintText.trim()">Set</button>
+          <button type="button" :disabled="busy || !ctl.hint" @click="removeHint">Remove</button>
+        </form>
+        <p v-if="ctl.hint" class="muted">
+          <span v-if="!canAdmin">Hint: <code>{{ ctl.hint.hints }}</code> · </span>set {{ formatDateTime(ctl.hint.created) }}, applied {{ ctl.hint.applied }} times
+        </p>
+        <p v-else-if="!canAdmin" class="muted">No hint.</p>
+      </template>
+      <template v-if="ctl.corrections.length">
+        <h3>Automatic correction</h3>
+        <table class="grid compact">
+          <thead><tr><th>When</th><th>State</th><th>Plan</th><th class="r">Before</th><th class="r">Regressed</th><th class="r">Forced plan</th><th>Why</th></tr></thead>
+          <tbody>
+            <tr v-for="c in ctl.corrections" :key="c.id">
+              <td>{{ formatDateTime(c.created) }}</td>
+              <td><span class="state" :class="tone(c.state)">{{ c.state }}</span></td>
+              <td><code>…{{ short(c.good_plan_id) }}</code></td>
+              <td class="r">{{ formatMs(c.good_avg_ms) }}</td>
+              <td class="r">{{ formatMs(c.bad_avg_ms) }}</td>
+              <td class="r">{{ formatMs(c.after_avg_ms) }} <small v-if="gain(c)" class="muted">({{ gain(c)!.toFixed(1) }}×)</small></td>
+              <td class="wrap muted">{{ c.reason }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
+    </div>
 
     <div class="card">
       <div class="toolbar">
@@ -174,13 +278,17 @@ const sorted = computed(() => [...history.value].sort((x, y) => y.interval_start
         <tbody>
           <tr v-for="p in plans" :key="String(p.plan_id)">
             <td><input type="checkbox" :checked="selected.includes(String(p.plan_id))" :aria-label="'Select plan ' + short(p.plan_id)" @change="toggle(String(p.plan_id))" /></td>
-            <td><i class="dot" :style="{ background: colorOf(String(p.plan_id)) }"></i><code>…{{ short(p.plan_id) }}</code></td>
+            <td><i class="dot" :style="{ background: colorOf(String(p.plan_id)) }"></i><code>…{{ short(p.plan_id) }}</code>
+              <span v-if="forcedId === String(p.plan_id)" class="state warn" title="this plan is forced">forced</span></td>
             <td>{{ formatDateTime(p.first_seen) }}</td>
             <td>{{ formatDateTime(p.last_seen) }}</td>
             <td class="r">{{ compact(perPlan.get(String(p.plan_id))?.calls ?? 0) }}</td>
             <td class="r">{{ perPlan.get(String(p.plan_id))?.calls ? formatMs(perPlan.get(String(p.plan_id))!.ms / perPlan.get(String(p.plan_id))!.calls) : '' }}</td>
             <td class="r">{{ perPlan.get(String(p.plan_id))?.p95 ? formatMs(perPlan.get(String(p.plan_id))!.p95) : '' }}</td>
-            <td class="actions"><button @click="viewPlan(p)">View</button></td>
+            <td class="actions">
+              <button @click="viewPlan(p)">View</button>
+              <button v-if="canAdmin && ctl?.features.forcing && forcedId !== String(p.plan_id)" :disabled="busy" @click="forcePlan(p)">Force</button>
+            </td>
           </tr>
         </tbody>
       </table>

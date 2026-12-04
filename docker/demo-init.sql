@@ -15,6 +15,8 @@ GRANT pg_read_all_stats TO profiler_ui, profiler_ui_admin;
 -- so the plan viewer has some.
 ALTER SYSTEM SET pg_profiler.plan_sample_rate = 0.1;
 ALTER SYSTEM SET pg_profiler.plan_outlier_ms = 20;
+-- Plans in JSON, so that they can be forced from the query pages.
+ALTER SYSTEM SET pg_profiler.plan_format = 'json';
 
 -- Lock waits and deadlocks show up as events only with these.
 ALTER SYSTEM SET log_lock_waits = on;

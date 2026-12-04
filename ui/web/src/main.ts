@@ -17,6 +17,7 @@ const router = createRouter({
     { path: '/store/regressed', component: () => import('./views/RegressedView.vue') },
     { path: '/store/variation', component: () => import('./views/VariationView.vue') },
     { path: '/store/waits', component: () => import('./views/WaitsView.vue') },
+    { path: '/store/control', component: () => import('./views/ControlView.vue') },
     { path: '/store/query/:dbid/:queryid', component: () => import('./views/QueryView.vue') },
     { path: '/settings', component: () => import('./views/SettingsView.vue') },
     { path: '/:rest(.*)*', redirect: '/trace' },

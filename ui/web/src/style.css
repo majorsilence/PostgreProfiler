@@ -229,3 +229,17 @@ pre.diff .line.add { background: rgba(27, 138, 75, 0.18); }
 pre.diff .line.del { background: rgba(198, 40, 40, 0.18); }
 .add-tag { color: var(--ok); }
 .del-tag { color: var(--bad); }
+
+/* plan control */
+.good { color: var(--ok); }
+.state { display: inline-block; padding: 0 0.45rem; border-radius: 999px; font-size: 0.78rem; border: 1px solid var(--line); background: var(--bg); }
+.state.good { color: var(--ok); border-color: var(--ok); }
+.state.bad { color: var(--bad); border-color: var(--bad); }
+.state.warn { color: #b26a00; border-color: #b26a00; }
+table.grid td.wrap { white-space: normal; min-width: 14rem; }
+.buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.control { margin: 1rem 0; display: grid; gap: 0.6rem; }
+.control p { margin: 0; }
+.hint-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.hint-form input { flex: 1; min-width: 18rem; font-family: var(--mono); }
+table.grid td.stmt.narrow { max-width: 22rem; }

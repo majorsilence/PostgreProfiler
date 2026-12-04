@@ -5,6 +5,7 @@ mod api;
 mod assets;
 mod auth;
 mod config;
+mod control;
 mod db;
 mod error;
 mod qs;
@@ -53,8 +54,14 @@ async fn main() {
         eprintln!("configuration error: PROFILER_DB_URL: {e}");
         std::process::exit(2)
     });
-    let admin = cfg.admin_db_url.as_deref().map(|u| {
-        db::pool(u, 2).unwrap_or_else(|e| {
+    let admin_cfg = cfg.admin_db_url.as_deref().map(|u| {
+        db::config(u).unwrap_or_else(|e| {
+            eprintln!("configuration error: PROFILER_ADMIN_DB_URL: {e}");
+            std::process::exit(2)
+        })
+    });
+    let admin = admin_cfg.clone().map(|c| {
+        db::pool_from(c, 2).unwrap_or_else(|e| {
             eprintln!("configuration error: PROFILER_ADMIN_DB_URL: {e}");
             std::process::exit(2)
         })
@@ -65,6 +72,8 @@ async fn main() {
     let state = Arc::new(api::AppState {
         reader,
         admin,
+        admin_cfg,
+        targets: std::sync::Mutex::new(std::collections::HashMap::new()),
         auth: auth::Auth::new(cfg.users, cfg.session_hours),
         hub,
         cookie_secure: cfg.cookie_secure,

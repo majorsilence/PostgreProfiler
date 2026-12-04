@@ -3,6 +3,7 @@
 
 use crate::assets;
 use crate::auth::{cookie_token, Auth, Role, Session, COOKIE};
+use crate::control;
 use crate::db;
 use crate::error::ApiError;
 use crate::qs;
@@ -17,8 +18,9 @@ use axum::{Extension, Json, Router};
 use deadpool_postgres::Pool;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::{Stream, StreamExt};
@@ -26,6 +28,10 @@ use tokio_stream::{Stream, StreamExt};
 pub struct AppState {
     pub reader: Pool,
     pub admin: Option<Pool>,
+    /// The admin connection string, to reach the other databases (see `control`).
+    pub admin_cfg: Option<tokio_postgres::Config>,
+    /// Admin pools of other databases, by OID.
+    pub targets: Mutex<HashMap<u32, Pool>>,
     pub auth: Auth,
     pub hub: Arc<Hub>,
     pub cookie_secure: bool,
@@ -55,6 +61,13 @@ pub fn router(state: Shared) -> Router {
         .route("/qs/query", get(qs::query_history))
         .route("/qs/query/plans", get(qs::query_plans))
         .route("/qs/plan", get(qs::plan_text))
+        .route("/qs/query/control", get(control::query))
+        .route("/control", get(control::overview))
+        .route("/control/force", post(control::force))
+        .route("/control/unforce", post(control::unforce))
+        .route("/control/hint", post(control::hint_set))
+        .route("/control/unhint", post(control::hint_remove))
+        .route("/control/correct", post(control::correct))
         .route("/rules", post(rule_add))
         .route("/rules/{id}", delete(rule_remove))
         .route("/reset", post(reset))
@@ -112,7 +125,7 @@ async fn require_login(State(s): State<Shared>, mut req: Request, next: Next) ->
     Ok(next.run(req).await)
 }
 
-fn require_admin(session: &Session) -> Result<(), ApiError> {
+pub(crate) fn require_admin(session: &Session) -> Result<(), ApiError> {
     if session.role == Role::Admin {
         Ok(())
     } else {
@@ -120,7 +133,7 @@ fn require_admin(session: &Session) -> Result<(), ApiError> {
     }
 }
 
-fn admin_pool(s: &AppState) -> Result<&Pool, ApiError> {
+pub(crate) fn admin_pool(s: &AppState) -> Result<&Pool, ApiError> {
     s.admin
         .as_ref()
         .ok_or_else(|| ApiError::new(StatusCode::NOT_IMPLEMENTED, "no admin database connection is configured"))

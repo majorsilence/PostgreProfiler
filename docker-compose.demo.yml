@@ -10,7 +10,8 @@
 services:
   db:
     # Short statistics intervals so that the Query Store screens fill within a minute.
-    command: ["postgres", "-c", "shared_preload_libraries=pg_profiler", "-c", "pg_profiler.stats_interval=30"]
+    # Plan forcing needs plan advice on 19 (PG_MAJOR=19 PG_PRELOAD=pg_profiler,pg_plan_advice).
+    command: ["postgres", "-c", "shared_preload_libraries=${PG_PRELOAD:-pg_profiler}", "-c", "pg_profiler.stats_interval=30"]
     volumes:
       - ./docker/demo-init.sql:/docker-entrypoint-initdb.d/10-demo.sql:ro
     healthcheck:

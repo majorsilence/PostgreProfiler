@@ -615,6 +615,26 @@ noise (about 10 %). That is on the shortest possible statements, but it means th
     forced plan is wrong now, a GUI (E4), a per-query opt-out, correction on standbys (the archiver does
     not run there), and a time-weighted verification (it compares means over the whole verification period).
 - **E4 GUI:** force and un-force on the plan list of a query, queries with forced plans, status.
+  **Phase E4 as built** (web UI only; the extension stays at 0.5.0):
+  - A **Plan Control** page: forced plans (status, what the planner did, applied / matched /
+    missed), hints, the correction attempts with the before, regressed and after averages and the
+    reason, the correction settings and whether the forcing back end is loaded. Admins can un-force,
+    remove a hint, check for regressions (a dry run) or run a correction round.
+  - The **query page** has a plan control card (forced plan, hint editor, the query's correction
+    attempts) and a **Force** button next to each stored plan; the forced plan is marked in the list.
+  - Changes run in the **query's own database**: the UI reuses the admin connection string with that
+    database's name (a small pool per database, made when first needed) and calls the extension there.
+    The plan to force comes from the archive or the plan buffer (JSON only) and is passed to
+    `pg_profiler_force_plan()`, so forcing does not depend on the plan still being in that database's
+    buffer. A database without the extension, a text plan or a missing back end gets a plain message.
+  - Errors of these admin actions show what the database said (to admins only); the other endpoints
+    still keep database messages out of the browser.
+  - The demo can switch forcing on (`PG_PRELOAD`, plans stored as JSON), and `scripts/e2e-ui.sh` sets
+    and removes a hint, rejects a non-planner setting, forces and un-forces a plan (or checks the
+    "not loaded" message) and runs a correction check.
+  - Not done: forcing a plan that was only seen with actual rows (outlier samples), editing the
+    directions by hand, a per-query opt-out of the automatic correction, and choosing the correction
+    settings in the UI (they are server settings).
 - *Risk:* the spike removed the largest one. Left: cached plans are not affected by a changed
   stash until replanned, `pg_hint_plan` is version-sensitive, and the corpus was small.
 
@@ -661,7 +681,7 @@ what we did about it:
 
 ### Suggested order
 `A → H → D1 (parallel with B) → C → D2 → E0 → E1/E2/E3 → G`, with F slotted in
-wherever OTLP is wanted. A, H, B, C, D1, D2, E0, E1, E2 and E3 are done; E4 (the GUI for hints, forcing and correction) is next.
+wherever OTLP is wanted. A, H, B, C, D1, D2, E0, E1, E2, E3 and E4 are done; G is next, with F wherever OTLP is wanted.
 
 ## 6. Cross-cutting concerns
 

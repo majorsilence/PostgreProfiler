@@ -15,9 +15,18 @@ pub const OWN_APP: &str = "pg_profiler_ui";
 
 pub type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
 
-pub fn pool(url: &str, size: usize) -> Result<Pool, String> {
+pub fn config(url: &str) -> Result<tokio_postgres::Config, String> {
     let mut cfg = tokio_postgres::Config::from_str(url).map_err(|e| format!("invalid connection string: {e}"))?;
     cfg.application_name(OWN_APP);
+    Ok(cfg)
+}
+
+pub fn pool(url: &str, size: usize) -> Result<Pool, String> {
+    pool_from(config(url)?, size)
+}
+
+/// A pool for a parsed connection string (the admin one, pointed at another database).
+pub fn pool_from(cfg: tokio_postgres::Config, size: usize) -> Result<Pool, String> {
     let mgr = Manager::from_config(
         cfg,
         NoTls,

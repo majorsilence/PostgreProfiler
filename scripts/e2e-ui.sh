@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Smoke test of the web UI against the running demo stack
 #   docker compose -f docker-compose.yml -f docker-compose.demo.yml up --build -d
-# Checks login, the read endpoints, permissions, the admin actions and the live
-# stream. Needs only curl.
+# Checks login, the read endpoints, permissions, the admin actions (including plan
+# control) and the live stream. Needs only curl.
 set -euo pipefail
 base="${UI_URL:-http://localhost:8080}"
 jar_viewer=$(mktemp); jar_admin=$(mktemp)
@@ -87,6 +87,54 @@ qid=$(grep -o '"queryid":"\?-\?[0-9]*' <<<"$top" | head -1 | grep -o '\-\?[0-9]*
 [ -n "$dbid" ] && [ -n "$qid" ] || fail "could not read a query id from the top list"
 grep -q '"history":\[' <<<"$(get "$jar_viewer" "/api/qs/query?dbid=$dbid&queryid=$qid&$range")" || fail "no query history"
 grep -q '"plans":\[' <<<"$(get "$jar_viewer" "/api/qs/query/plans?dbid=$dbid&queryid=$qid")" || fail "no plan list"
+
+# ---- Plan control: forced plans, hints and the correction log
+ctl=$(get "$jar_viewer" /api/control)
+for k in '"forced":' '"hints":' '"corrections":' '"backend":' '"settings":'; do
+  grep -q "$k" <<<"$ctl" || fail "/api/control has no $k"
+done
+grep -q '"features":' <<<"$(get "$jar_viewer" "/api/qs/query/control?dbid=$dbid&queryid=$qid")" || fail "no plan control for a query"
+[ "$(code -b "$jar_viewer" "$base/api/qs/query/control?dbid=x&queryid=1")" = "400" ] || fail "a bad database OID was accepted"
+for p in force unforce hint unhint correct; do
+  [ "$(code -b "$jar_viewer" -X POST -H "$H" -H 'Content-Type: application/json' -d "{\"dbid\":$dbid,\"queryid\":\"$qid\",\"plan_id\":1,\"hints\":\"enable_seqscan = off\"}" "$base/api/control/$p")" = "403" ] \
+    || fail "viewer was allowed to POST /api/control/$p"
+done
+post() { curl -s -b "$jar_admin" -X POST -H "$H" -H 'Content-Type: application/json' -d "$2" -w '\n%{http_code}' "$base$1"; }
+r=$(post /api/control/hint "{\"dbid\":$dbid,\"queryid\":\"$qid\",\"hints\":\"enable_nestloop = off\"}")
+grep -q '"hints":"enable_nestloop = off"' <<<"$r" || fail "the admin could not set a hint: $r"
+grep -q 'enable_nestloop = off' <<<"$(get "$jar_viewer" /api/control)" || fail "the hint is not listed"
+r=$(post /api/control/hint "{\"dbid\":$dbid,\"queryid\":\"$qid\",\"hints\":\"shared_buffers = 1\"}")
+[ "$(tail -1 <<<"$r")" = "400" ] && grep -q 'shared_buffers' <<<"$r" || fail "a setting that is not a planner setting was accepted: $r"
+grep -q '"removed":true' <<<"$(post /api/control/unhint "{\"dbid\":$dbid,\"queryid\":\"$qid\"}")" || fail "the hint could not be removed"
+
+# forcing: works when the back end is loaded (plan advice on 19, pg_hint_plan on 17 and 18),
+# and says what is missing when it is not
+if grep -q '"pg19":true' <<<"$ctl"; then lib=plan_advice; else lib=pg_hint_plan; fi
+ready=no; grep -q "\"$lib\":true" <<<"$ctl" && ready=yes
+forced=""
+dbids=($(grep -o '"dbid":"\?[0-9]*' <<<"$top" | grep -o '[0-9]*$'))
+qids=($(grep -o '"queryid":"\?-\?[0-9]*' <<<"$top" | grep -o '\-\?[0-9]*$'))
+for i in "${!qids[@]}"; do
+  plans=$(get "$jar_viewer" "/api/qs/query/plans?dbid=${dbids[$i]}&queryid=${qids[$i]}")
+  pid=$(grep -o '"plan_id":"\?-\?[0-9]*' <<<"$plans" | head -1 | grep -o '\-\?[0-9]*$' || true)
+  [ -n "$pid" ] || continue
+  r=$(post /api/control/force "{\"dbid\":${dbids[$i]},\"queryid\":\"${qids[$i]}\",\"plan_id\":\"$pid\"}")
+  if [ "$ready" = no ]; then
+    grep -q 'is not loaded' <<<"$r" || fail "forcing without $lib should say that it is not loaded: $r"
+    forced=skipped; break
+  fi
+  if [ "$(tail -1 <<<"$r")" = "200" ]; then
+    grep -q '"directions":' <<<"$r" || fail "forcing returned no directions: $r"
+    forced="${dbids[$i]}:${qids[$i]}"; break
+  fi
+done
+[ -n "$forced" ] || fail "no plan of the top queries could be forced"
+if [ "$forced" != skipped ]; then
+  grep -q "\"queryid\":\"\?${forced#*:}\"\?," <<<"$(get "$jar_viewer" /api/control)" || fail "the forced plan is not listed"
+  grep -q '"removed":true' <<<"$(post /api/control/unforce "{\"dbid\":${forced%%:*},\"queryid\":\"${forced#*:}\"}")" || fail "the plan could not be un-forced"
+fi
+r=$(post /api/control/correct '{"dry_run":true}')
+[ "$(tail -1 <<<"$r")" = "200" ] && grep -q '"actions":' <<<"$r" || fail "a correction check could not be run: $r"
 
 # logging out ends the session
 [ "$(code -b "$jar_viewer" -X POST -H "$H" "$base/api/logout")" = "200" ] || fail "logout failed"

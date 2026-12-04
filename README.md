@@ -79,7 +79,15 @@ archive database, or the screens show only what is still in memory):
 - **A query:** its text, a trend with one line per plan, the stored plans (shown as a
   tree with estimate-versus-actual bars and flags for misestimates, spills and large
   sequential scans, or as text), a **comparison of two plans**, and the runs that
-  were stored with actual rows. Every screen shares one time range.
+  were stored with actual rows. Every screen shares one time range. Its **plan control**
+  card shows whether a plan is forced (and whether the planner follows it), the
+  query's hint and what the automatic correction did with it; an admin can **force**
+  one of the stored plans, un-force it, and set or remove the hint there.
+- **Plan Control:** every forced plan with its status, every hint, the attempts of the
+  automatic plan correction (before, regressed and after averages and the reason
+  for keeping or reverting), the correction settings, and whether the back end for
+  forcing is loaded. An admin can un-force a plan, remove a hint, check for
+  regressions without changing anything, or run a correction round now.
 
 The plan viewer is built into the app; it reads EXPLAIN text and JSON. A plan can
 be copied to paste into an external viewer such as explain.dalibo.com, but the UI
@@ -93,6 +101,15 @@ blockers of other users' sessions), `PROFILER_ADMIN_DB_URL` (optional, a member 
 `name:admin|viewer:argon2-hash` (make hashes with `pg_profiler_ui hash-password`;
 `UI_ADMIN_PASSWORD` and `UI_VIEWER_PASSWORD` are for demos), `UI_SESSION_HOURS` and
 `UI_COOKIE_SECURE=1` behind TLS.
+
+Forcing a plan and setting a hint happen in the query's own database (a hint and a
+forced plan belong to the database they are set in), so the UI connects there with
+the admin connection string and that database's name: the admin role must be allowed
+to connect to it, and pg_profiler must be installed in it. The plan to force is
+taken from the archive or the plan buffer and must be stored as JSON
+(`pg_profiler.plan_format = 'json'`); forcing needs plan advice on 19 or
+`pg_hint_plan` on 17 and 18 (see [Plan forcing](#plan-forcing)). In the demo,
+`PG_MAJOR=19 PG_PRELOAD=pg_profiler,pg_plan_advice` switches forcing on.
 
 **Security:** the UI has its own login (Argon2 password hashes, random session
 tokens in an `HttpOnly`, `SameSite=Strict` cookie, kept in memory), refuses
@@ -108,8 +125,9 @@ can sign in sees everything `profiler_reader` sees.
 unit tests (vitest) and the server's tests, and `scripts/e2e-ui.sh` checks login,
 permissions, the endpoints, the live stream and the admin actions against the demo
 stack, and its `ui` job also waits for the first archived interval and reads the
-Query Store endpoints back. Next in the roadmap is the GUI for hints, forcing and automatic
-correction ([docs/ROADMAP.md](docs/ROADMAP.md), phase E4).
+Query Store endpoints back, sets and removes a hint, forces and un-forces a plan
+(or, without the back end, checks that the UI says what is missing) and runs a
+correction check.
 
 ## Upgrading
 
@@ -476,7 +494,7 @@ SELECT * FROM pg_profiler_auto_correct();
 
 `profiler_reader` and `profiler_admin` are created by `CREATE EXTENSION`; grant
 `profiler_reader` to the account a monitoring tool uses. The SQL surface
-(`pg_profiler_api_version()` = 2) is what the planned GUI relies on.
+(`pg_profiler_api_version()` = 2) is what the web UI relies on.
 
 ### Configuration
 

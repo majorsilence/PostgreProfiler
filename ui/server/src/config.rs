@@ -4,7 +4,8 @@
 //!   of `profiler_reader`. It supplies everything the UI shows.
 //! * `PROFILER_ADMIN_DB_URL` (optional): a role in `profiler_admin` (and
 //!   `pg_signal_backend` for cancel/terminate). Without it the admin actions are
-//!   switched off.
+//!   switched off. Plan forcing and hints reuse it with the name of the query's
+//!   database, so the role must be allowed to connect to those databases too.
 //! * `UI_LISTEN` (default `0.0.0.0:8080`).
 //! * Users: `UI_USERS` / `UI_USERS_FILE` hold lines `name:role:argon2-hash` with
 //!   role `admin` or `viewer` (create hashes with `pg_profiler_ui hash-password`);

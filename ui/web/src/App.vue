@@ -41,6 +41,7 @@ const feedLabel: Record<string, string> = {
       <RouterLink to="/store/regressed">Regressed</RouterLink>
       <RouterLink to="/store/variation">Variation</RouterLink>
       <RouterLink to="/store/waits">Waits</RouterLink>
+      <RouterLink to="/store/control">Plan Control</RouterLink>
       <span class="nav-sep" aria-hidden="true"></span>
       <RouterLink to="/settings">Settings &amp; Health</RouterLink>
     </nav>
