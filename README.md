@@ -108,8 +108,8 @@ can sign in sees everything `profiler_reader` sees.
 unit tests (vitest) and the server's tests, and `scripts/e2e-ui.sh` checks login,
 permissions, the endpoints, the live stream and the admin actions against the demo
 stack, and its `ui` job also waits for the first archived interval and reads the
-Query Store endpoints back. Next in the roadmap are automatic plan correction and the GUI for
-hints and forcing ([docs/ROADMAP.md](docs/ROADMAP.md), phases E3 and E4).
+Query Store endpoints back. Next in the roadmap is the GUI for hints, forcing and automatic
+correction ([docs/ROADMAP.md](docs/ROADMAP.md), phase E4).
 
 ## Upgrading
 
@@ -119,7 +119,8 @@ notes say a setting changed). Upgrade scripts live in [`sql/`](sql) and are part
 the package; `scripts/test-upgrade.sh` checks that an upgraded database matches a
 fresh install. **0.2.0** adds the statistics, history and reports (it needs the new
 library; the 0.1.0 SQL objects are unchanged). **0.3.0** adds query hints (also
-only additions, and it needs the new library). **0.4.0** adds plan forcing (the same). To cut a release: bump `version` in
+only additions, and it needs the new library). **0.4.0** adds plan forcing (the same). **0.5.0** adds automatic plan correction (the same, and a
+new history table; it changes `pg_profiler_purge`). To cut a release: bump `version` in
 `Cargo.toml`, add `sql/pg_profiler--<old>--<new>.sql`, keep the old install script
 under `tests/upgrade/`, and extend the upgrade test.
 
@@ -415,13 +416,63 @@ SELECT pg_profiler_force_plan(-4821394710227325418, 7133949302048821, '[{"Plan":
   (`Gather`) are not named, and neither mechanism can say everything (the spike reproduced 16 of
   16 plans on 19 and 15 of 16 and 14 of 15 on 17 and 18).
 
+### Automatic plan correction
+
+Some regressions are a changed plan: new statistics, a dropped index, a different parameter
+sniffed. When pg_profiler sees one in the history it can force the plan the query ran best with
+before, watch whether that helps, and take the forced plan away again if it does not (phase E3).
+It is **off by default**.
+
+```sql
+ALTER SYSTEM SET pg_profiler.auto_correction = 'report';   -- only record what it would do
+SELECT pg_reload_conf();
+SELECT * FROM pg_profiler_corrections ORDER BY created DESC;
+ALTER SYSTEM SET pg_profiler.auto_correction = 'on';
+-- or run one round by hand, in the archive database (dry_run => true only proposes):
+SELECT * FROM pg_profiler_auto_correct();
+```
+
+- **When it acts.** Once a minute the archiver looks at the history (the intervals stored in the
+  archive database and the ones still in memory). A query is corrected when, in the last
+  `correction_window` (30 minutes), it ran at least `correction_min_ratio` (2) times slower than its
+  best earlier plan did in the `correction_baseline` before that (24 hours), with Welch's t of at least
+  3 (the recent runs with other plans against the earlier plan), at least `correction_min_calls` (20)
+  runs on each side, the earlier plan making at most a tenth of the recent runs, and that plan stored as JSON (`pg_profiler.plan_format = 'json'`, see plan forcing).
+  The earlier plan is the one with the lowest mean in the baseline among those run often enough;
+  `pg_profiler_correction_candidates()` lists what qualifies right now.
+- **What it does.** It forces that plan with the same machinery as `pg_profiler_force_plan()`, in a
+  short-lived worker connected to the database of the query (so the archive database can be another
+  one). Plan advice or `pg_hint_plan` has to be set up as described under plan forcing. Queries that
+  are forced already, by hand or by an earlier attempt, are left alone, and no plan is forced
+  automatically while `correction_max_forced` (20) plans are forced in the instance.
+- **How it checks.** It counts only runs in intervals that started after the plan was forced. Once the
+  forced plan has `correction_verify_calls` (20) runs, the mean run time is compared with the mean of
+  the regressed runs: the plan is **kept** if it is at least `correction_min_gain` (1.2) times faster
+  with Welch's t of at least 2, and **reverted** (un-forced) if not. It is also reverted when the
+  planner stops producing it (the `failed` status of plan forcing: the directions did not work) and
+  when it has not been run often enough within `correction_verify_timeout` (an hour), because a plan
+  that cannot be shown to help does not stay. A forced plan that somebody else removed in the meantime
+  is just closed as `cancelled`. Intervals are `stats_interval` long (300 s by default), so a decision
+  comes after at least one interval.
+- **Not again at once.** A query whose correction was reverted or failed, or that was only proposed, is
+  not tried again for `correction_cooldown` (6 hours).
+- **The log.** `pg_profiler_corrections` (table `pg_profiler_hist_corrections`, kept for
+  `retention_days`) has one row per attempt: the state (`proposed`, `forced`, `kept`, `reverted`,
+  `failed`, `cancelled`), the mean run time before the regression, during it and after the correction,
+  the plans involved and the reason, in words. The archiver also writes each step to the server log.
+- **Limits.** A kept plan stays forced until somebody removes it with `pg_profiler_unforce()`; it is
+  not watched for a later regression. The comparison is of means, so a plan that is faster on average
+  but worse for some constants is kept. Everything the plan forcing section says about what can be
+  forced applies. The settings can be changed per session by a superuser for `pg_profiler_auto_correct()`
+  and in `postgresql.conf` for the archiver.
+
 ### Roles and privileges
 
 | Who | Can |
 |---|---|
 | anyone | read rows (query text, parameters and event detail of other users' statements show `<insufficient privilege>`) |
 | superuser, `pg_read_all_stats`, **`profiler_reader`** | see all text |
-| **`profiler_admin`** | also `pg_profiler_reset()`, manage capture rules, set or remove query hints, and force or unforce plans |
+| **`profiler_admin`** | also `pg_profiler_reset()`, manage capture rules, set or remove query hints, and force or unforce plans, run `pg_profiler_auto_correct()` |
 
 `profiler_reader` and `profiler_admin` are created by `CREATE EXTENSION`; grant
 `profiler_reader` to the account a monitoring tool uses. The SQL surface
@@ -438,6 +489,16 @@ SELECT pg_profiler_force_plan(-4821394710227325418, 7133949302048821, '[{"Plan":
 | `pg_profiler.track_running` | `on` | superuser | Publish each backend's running statement |
 | `pg_profiler.apply_hints` | `on` | superuser | Apply the query hints and forced plans |
 | `pg_profiler.force_max_misses` | `3` | superuser | Give up a forced plan after this many runs in a row with another plan (`0` = never) |
+| `pg_profiler.auto_correction` | `off` | superuser | `off`, `report` (record proposals) or `on` (force the earlier plan, verify, revert); runs in the archiver |
+| `pg_profiler.correction_window` | `1800` | superuser | Seconds of recent history checked for a regression |
+| `pg_profiler.correction_baseline` | `86400` | superuser | Seconds before the window in which the good plan is looked for |
+| `pg_profiler.correction_min_calls` | `20` | superuser | Runs needed in the window and with the good plan |
+| `pg_profiler.correction_min_ratio` | `2` | superuser | How many times slower than the good plan a query must have become |
+| `pg_profiler.correction_min_gain` | `1.2` | superuser | How many times faster than before a forced plan must be to be kept |
+| `pg_profiler.correction_verify_calls` | `20` | superuser | Runs of a forced plan needed to decide |
+| `pg_profiler.correction_verify_timeout` | `3600` | superuser | Seconds after which a forced plan that was not run often enough is taken away |
+| `pg_profiler.correction_cooldown` | `21600` | superuser | Seconds before a reverted, failed or proposed query is tried again |
+| `pg_profiler.correction_max_forced` | `20` | superuser | No automatic forcing while this many plans are forced in the instance |
 | `pg_profiler.sample_rate` | `1.0` | superuser | Fraction (0–1) of top-level statements recorded. Nested statements follow their parent's decision |
 | `pg_profiler.min_duration_ms` | `0` | superuser | Do not record successful statements faster than this. Errors are always recorded |
 | `pg_profiler.capture_params` | `off` | superuser | Record bind parameter values. **Sensitive**: may contain personal data |

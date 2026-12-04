@@ -39,6 +39,20 @@ pub enum PlanFormat {
     Json,
 }
 
+/// What the background worker does about queries whose plan got worse.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PostgresGucEnum)]
+pub enum AutoCorrection {
+    /// Nothing.
+    #[name = c"off"]
+    Off,
+    /// Record what it would force (see `pg_profiler_corrections`), force nothing.
+    #[name = c"report"]
+    Report,
+    /// Force the best earlier plan, check that it helps, take it away if it does not.
+    #[name = c"on"]
+    On,
+}
+
 pub static ENABLED: GucSetting<bool> = GucSetting::<bool>::new(true);
 pub static TRACK: GucSetting<TrackLevel> = GucSetting::<TrackLevel>::new(TrackLevel::Top);
 pub static TRACK_UTILITY: GucSetting<bool> = GucSetting::<bool>::new(true);
@@ -69,6 +83,16 @@ pub static STATS_TEXT_LEN: GucSetting<i32> = GucSetting::<i32>::new(1024);
 pub static WAIT_SAMPLE_MS: GucSetting<i32> = GucSetting::<i32>::new(10);
 pub static APPLY_HINTS: GucSetting<bool> = GucSetting::<bool>::new(true);
 pub static FORCE_MAX_MISSES: GucSetting<i32> = GucSetting::<i32>::new(3);
+pub static AUTO_CORRECTION: GucSetting<AutoCorrection> = GucSetting::<AutoCorrection>::new(AutoCorrection::Off);
+pub static CORRECTION_WINDOW: GucSetting<i32> = GucSetting::<i32>::new(1800);
+pub static CORRECTION_BASELINE: GucSetting<i32> = GucSetting::<i32>::new(86_400);
+pub static CORRECTION_MIN_CALLS: GucSetting<i32> = GucSetting::<i32>::new(20);
+pub static CORRECTION_MIN_RATIO: GucSetting<f64> = GucSetting::<f64>::new(2.0);
+pub static CORRECTION_MIN_GAIN: GucSetting<f64> = GucSetting::<f64>::new(1.2);
+pub static CORRECTION_VERIFY_CALLS: GucSetting<i32> = GucSetting::<i32>::new(20);
+pub static CORRECTION_VERIFY_TIMEOUT: GucSetting<i32> = GucSetting::<i32>::new(3600);
+pub static CORRECTION_COOLDOWN: GucSetting<i32> = GucSetting::<i32>::new(21_600);
+pub static CORRECTION_MAX_FORCED: GucSetting<i32> = GucSetting::<i32>::new(20);
 pub static ARCHIVE: GucSetting<bool> = GucSetting::<bool>::new(true);
 /// Unset means "postgres".
 pub static ARCHIVE_DATABASE: GucSetting<Option<std::ffi::CString>> =
@@ -85,6 +109,104 @@ pub fn register() {
         &FORCE_MAX_MISSES,
         0,
         1_000_000,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+    GucRegistry::define_enum_guc(
+        c"pg_profiler.auto_correction",
+        c"Fixes queries whose plan changed for the worse by forcing the best earlier plan.",
+        c"off: nothing, report: only record the proposals in pg_profiler_corrections, on: force the plan, check that it helps and take it away if it does not. Runs in the archiver, so it needs the archive database.",
+        &AUTO_CORRECTION,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+    GucRegistry::define_int_guc(
+        c"pg_profiler.correction_window",
+        c"Length of the recent period that is checked for a regression, in seconds.",
+        c"",
+        &CORRECTION_WINDOW,
+        60,
+        2_592_000,
+        GucContext::Suset,
+        GucFlags::UNIT_S,
+    );
+    GucRegistry::define_int_guc(
+        c"pg_profiler.correction_baseline",
+        c"Length of the period before the recent one in which the good plan is looked for, in seconds.",
+        c"",
+        &CORRECTION_BASELINE,
+        60,
+        31_536_000,
+        GucContext::Suset,
+        GucFlags::UNIT_S,
+    );
+    GucRegistry::define_int_guc(
+        c"pg_profiler.correction_min_calls",
+        c"Executions needed in the recent period and with the good plan before a query is corrected.",
+        c"",
+        &CORRECTION_MIN_CALLS,
+        2,
+        i32::MAX,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+    GucRegistry::define_float_guc(
+        c"pg_profiler.correction_min_ratio",
+        c"How many times slower than with the good plan a query must have become to be corrected.",
+        c"",
+        &CORRECTION_MIN_RATIO,
+        1.0,
+        1.0e6,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+    GucRegistry::define_float_guc(
+        c"pg_profiler.correction_min_gain",
+        c"How many times faster than before a forced plan must be to be kept.",
+        c"",
+        &CORRECTION_MIN_GAIN,
+        1.0,
+        1.0e6,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+    GucRegistry::define_int_guc(
+        c"pg_profiler.correction_verify_calls",
+        c"Executions of a forced plan needed to decide whether it helps.",
+        c"",
+        &CORRECTION_VERIFY_CALLS,
+        1,
+        i32::MAX,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+    GucRegistry::define_int_guc(
+        c"pg_profiler.correction_verify_timeout",
+        c"A forced plan that has not been run often enough to decide after this many seconds is taken away.",
+        c"",
+        &CORRECTION_VERIFY_TIMEOUT,
+        10,
+        i32::MAX,
+        GucContext::Suset,
+        GucFlags::UNIT_S,
+    );
+    GucRegistry::define_int_guc(
+        c"pg_profiler.correction_cooldown",
+        c"Seconds before a query whose correction was taken away or failed is tried again.",
+        c"",
+        &CORRECTION_COOLDOWN,
+        0,
+        i32::MAX,
+        GucContext::Suset,
+        GucFlags::UNIT_S,
+    );
+    GucRegistry::define_int_guc(
+        c"pg_profiler.correction_max_forced",
+        c"No plan is forced automatically while this many plans are forced in the instance.",
+        c"",
+        &CORRECTION_MAX_FORCED,
+        1,
+        64,
         GucContext::Suset,
         GucFlags::default(),
     );

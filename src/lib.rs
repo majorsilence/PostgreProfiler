@@ -2,6 +2,8 @@ use pgrx::prelude::*;
 
 mod archiver;
 mod backend;
+mod correct;
+mod corrector;
 mod events;
 mod force;
 mod gucs;
@@ -14,6 +16,7 @@ mod running;
 mod ring;
 mod sampler;
 mod sql;
+mod sql_correct;
 mod sql_stats;
 mod stats;
 mod translate;

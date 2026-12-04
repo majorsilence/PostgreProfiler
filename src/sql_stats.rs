@@ -396,6 +396,7 @@ BEGIN
         GET DIAGNOSTICS deleted_plans = ROW_COUNT;
         DELETE FROM pg_profiler_hist_plan_samples WHERE ts < cutoff;
         GET DIAGNOSTICS deleted_samples = ROW_COUNT;
+        DELETE FROM pg_profiler_hist_corrections WHERE created < cutoff AND state <> 'forced';
     END IF;
 
     -- per-query plan cap: keep the most recently seen plans

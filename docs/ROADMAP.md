@@ -579,6 +579,41 @@ noise (about 10 %). That is on the shortest possible statements, but it means th
     plan with the old one), a GUI (E4), forced plans in the history archive, text plans (they must be
     JSON), parallel (`Gather`) plans, cleaning up records of dropped databases, and forcing on a standby.
 - **E3 automatic plan correction:** Regressed report + E2, verified and reverted if it did not help.
+  **Phase E3 as built** (version 0.5.0):
+  - `pg_profiler.auto_correction = off | report | on` (default off). The archiver runs a round every minute
+    (`src/correct.rs`): first it settles the attempts under watch, then it looks for new regressions. `report`
+    only records proposals. `pg_profiler_auto_correct(dry_run)` runs one round in the caller's session, for
+    tests and for a "run now" button.
+  - **Finding:** `pg_profiler_correction_candidates()` (SQL over `pg_profiler_runtime_stats` and the stored
+    plans): per query the best baseline plan (lowest mean among plans with enough runs), which made at most a
+    tenth of the recent runs, whose mean is at least `correction_min_ratio` times lower than the mean of the
+    recent runs with other plans, with Welch's t of at least 3, with its plan stored as JSON, and no attempt that is open, kept, or younger
+    than the cooldown. This is "the best earlier plan", not "the last good one".
+  - **Applying:** forcing and un-forcing run in a short-lived **dynamic background worker** that connects to the
+    database of the query (`src/corrector.rs`), because the directions are built from that database's catalogs
+    (index schemas on 19, the `hint_plan.hints` table on 17/18) while the archiver sits in the archive database.
+    The request (JSON with the stored plan) goes in a dynamic shared memory segment and the answer (or the error
+    message) comes back in it after the worker has exited. Both ways use the same `pg_profiler_force_plan()` /
+    `pg_profiler_unforce()` as people do.
+  - **Verifying** (`correct::verdict`, a pure function with unit tests): only intervals that started after the
+    plan was forced count; after `correction_verify_calls` runs the forced plan is kept when its mean is at least
+    `correction_min_gain` times lower than the regressed mean (the sums kept in the attempt row) and Welch's
+    t is at least 2. Otherwise, and when the forced plan is `failed` (E2's plan_id check), and when too few
+    runs came within `correction_verify_timeout`, it is un-forced and the attempt is `reverted`. A forced plan that
+    is gone or replaced by somebody else closes the attempt as `cancelled`.
+  - **State** is the table `pg_profiler_hist_corrections` (view `pg_profiler_corrections`): state, windows'
+    sums before, during and after, plan ids and the reason in words. The attempt row is written before the
+    plan is forced, so a round that dies in between leaves a row that the next round settles. Rows are purged
+    with the rest of the history.
+  - A finding of the tests: requiring that *no* recent run used the good plan was too strict; a single run
+    with that plan in the window (some constants still get it) hid the regression. Now it may make up to a tenth.
+  - Tests: unit tests of the verdict; the `corrections` pg_regress file (a proposal, a kept plan, a plan that
+    did not help, the limit, the timeout, a plan someone removed, a plan the planner does not follow, a
+    nothing-to-force plan, a plan stored as text, a query of **another database**, privileges), the same output
+    on 17, 18 and 19; the upgrade test now goes 0.1.0 -> 0.5.0 (`sql/pg_profiler--0.4.0--0.5.0.sql`).
+  - Not done: watching a kept plan for a later regression, un-forcing when the data changed so much that the
+    forced plan is wrong now, a GUI (E4), a per-query opt-out, correction on standbys (the archiver does
+    not run there), and a time-weighted verification (it compares means over the whole verification period).
 - **E4 GUI:** force and un-force on the plan list of a query, queries with forced plans, status.
 - *Risk:* the spike removed the largest one. Left: cached plans are not affected by a changed
   stash until replanned, `pg_hint_plan` is version-sensitive, and the corpus was small.
@@ -626,7 +661,7 @@ what we did about it:
 
 ### Suggested order
 `A → H → D1 (parallel with B) → C → D2 → E0 → E1/E2/E3 → G`, with F slotted in
-wherever OTLP is wanted. A, H, B, C, D1, D2, E0, E1 and E2 are done; E3 (automatic correction) is next.
+wherever OTLP is wanted. A, H, B, C, D1, D2, E0, E1, E2 and E3 are done; E4 (the GUI for hints, forcing and correction) is next.
 
 ## 6. Cross-cutting concerns
 

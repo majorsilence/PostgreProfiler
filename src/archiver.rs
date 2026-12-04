@@ -49,7 +49,7 @@ fn describe(e: &CaughtError) -> String {
 
 /// Run `f` in its own transaction. Errors are caught, the transaction is
 /// aborted and the message returned.
-fn in_transaction<R>(f: impl FnOnce() -> R) -> Result<R, String> {
+pub(crate) fn in_transaction<R>(f: impl FnOnce() -> R) -> Result<R, String> {
     unsafe {
         pg_sys::SetCurrentStatementStartTimestamp();
         pg_sys::StartTransactionCommand();
@@ -103,7 +103,11 @@ struct State {
     last_plan_seq: i64,
     last_purge_ts: i64,
     last_warning_ts: i64,
+    last_correction_ts: i64,
 }
+
+/// How often the automatic plan correction looks at the statistics.
+const CORRECT_EVERY_US: i64 = 60_000_000;
 
 fn now() -> i64 {
     unsafe { pg_sys::GetCurrentTimestamp() }
@@ -181,6 +185,10 @@ fn cycle(state: &mut State, final_flush: bool) {
     archive_plans(state);
 
     let t = now();
+    if !final_flush && t - state.last_correction_ts > CORRECT_EVERY_US {
+        state.last_correction_ts = t;
+        correct(state);
+    }
     if !final_flush && t - state.last_purge_ts > PURGE_EVERY_US {
         state.last_purge_ts = t;
         purge(state);
@@ -366,6 +374,27 @@ fn archive_plans(state: &mut State) {
     match result.and_then(|r| r) {
         Ok(()) => state.last_plan_seq = last_seq,
         Err(e) => log(&format!("storing plans failed: {e}")),
+    }
+}
+
+/// One round of the automatic plan correction (see `pg_profiler.auto_correction`). Forced plans
+/// that are being watched are settled even when the setting was switched off since, so that a
+/// plan forced on trial does not stay for good.
+fn correct(state: &State) {
+    let mode = gucs::AUTO_CORRECTION.get();
+    let schema = state.schema.clone().unwrap_or_default();
+    let round = || match mode {
+        gucs::AutoCorrection::Off => crate::correct::settle(&schema),
+        gucs::AutoCorrection::Report => crate::correct::pass(&schema, true),
+        gucs::AutoCorrection::On => crate::correct::pass(&schema, false),
+    };
+    match in_transaction(round).and_then(|r| r) {
+        Ok(actions) => {
+            for a in actions {
+                log(&format!("plan correction: query {} in database {}: {}: {}", a.queryid, a.dbid, a.action, a.detail));
+            }
+        }
+        Err(e) => log(&format!("plan correction failed: {e}")),
     }
 }
 
