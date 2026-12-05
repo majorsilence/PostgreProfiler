@@ -12,8 +12,8 @@ PGAPPNAME=pgbench-init pgbench -i -q -s 5 >/dev/null 2>&1
 
 q() { PGAPPNAME="$1" psql -X -q -v ON_ERROR_STOP=0 -c "$2" >/dev/null 2>&1; }
 
-# 1. steady OLTP traffic
-( while true; do PGAPPNAME=checkout pgbench -c 4 -j 2 -T 300 -R 60 >/dev/null 2>&1; done ) &
+# 1. steady OLTP traffic (extended protocol, so that statements have bind parameters)
+( while true; do PGAPPNAME=checkout pgbench -M extended -c 4 -j 2 -T 300 -R 60 >/dev/null 2>&1; done ) &
 
 # 2. reporting queries: heavier, every few seconds
 ( while true; do

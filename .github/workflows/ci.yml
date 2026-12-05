@@ -53,6 +53,8 @@ jobs:
         run: docker compose -f docker-compose.yml -f docker-compose.demo.yml up --build -d
       - name: UI end-to-end
         run: bash scripts/e2e-ui.sh
+      - name: Replay end-to-end
+        run: bash scripts/e2e-replay.sh
       - name: Logs
         if: failure()
         run: docker compose -f docker-compose.yml -f docker-compose.demo.yml logs

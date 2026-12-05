@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
 # pg_profiler web UI: builds the Vue app (and runs its tests), embeds it in the
-# Rust server (and runs its tests), and ships the one binary.
+# Rust server (and runs its tests), and ships the server and the replay tool.
 #
 #   docker build -t pg_profiler_ui ui/
 #
@@ -21,12 +21,14 @@ FROM rust:1-bookworm AS server
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY server ./server
+COPY replay ./replay
 COPY --from=web /web/dist ./web/dist
 RUN cargo test --release --locked && cargo build --release --locked
 
 FROM debian:bookworm-slim
 RUN useradd --system --uid 10001 --no-create-home profiler-ui
 COPY --from=server /app/target/release/pg_profiler_ui /usr/local/bin/pg_profiler_ui
+COPY --from=server /app/target/release/pg_profiler_replay /usr/local/bin/pg_profiler_replay
 USER profiler-ui
 EXPOSE 8080
 ENV UI_LISTEN=0.0.0.0:8080

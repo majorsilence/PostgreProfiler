@@ -1,0 +1,12 @@
+[package]
+name = "pg_profiler_replay"
+version = "0.1.0"
+edition = "2021"
+description = "Replays a saved pg_profiler trace against a PostgreSQL server"
+license = "MIT OR BSD-3-Clause OR Apache-2.0 OR PostgreSQL"
+repository = "https://github.com/majorsilence/PostgreProfiler"
+
+[dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tokio-postgres = "0.7"
