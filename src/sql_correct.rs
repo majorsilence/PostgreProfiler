@@ -149,6 +149,9 @@ AS $$
 $$;
 
 GRANT SELECT ON pg_profiler_hist_corrections, pg_profiler_corrections TO profiler_reader;
+-- pg_profiler_auto_correct() runs as its caller and records its attempts (also the proposals
+-- of a dry run); the purge removes old ones.
+GRANT INSERT, UPDATE, DELETE ON pg_profiler_hist_corrections TO profiler_admin;
 REVOKE ALL ON FUNCTION pg_profiler_correction_candidates(
     timestamptz, timestamptz, timestamptz, timestamptz, bigint, float8, interval, int) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION pg_profiler_correction_candidates(

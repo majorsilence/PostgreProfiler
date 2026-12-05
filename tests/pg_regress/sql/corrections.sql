@@ -273,6 +273,9 @@ RESET ROLE;
 DROP ROLE regress_corr_peon;
 DROP ROLE regress_corr_reader;
 
+-- admins record attempts when they run a round (a dry run records proposals)
+SELECT has_table_privilege('profiler_admin', 'pg_profiler_hist_corrections', 'INSERT, UPDATE, DELETE') AS admin_writes_attempts;
+
 -- clean up
 SELECT pg_profiler_unforce(:qa);
 SELECT count(*) AS forced FROM regress_forced;

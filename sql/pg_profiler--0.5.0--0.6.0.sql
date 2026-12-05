@@ -1,7 +1,12 @@
 -- Upgrade pg_profiler 0.5.0 -> 0.6.0: saved traces (the pg_profiler_traces tables, saving the
 -- buffers, recordings collected by the archiver, client traces for imports and standbys), and
--- pg_profiler_runtime_stats, which on a standby now shows only the standby's own intervals.
+-- pg_profiler_runtime_stats, which on a standby now shows only the standby's own intervals,
+-- and table privileges that let profiler_admin record correction attempts.
 -- scripts/test-upgrade.sh checks that an upgraded database matches a fresh 0.6.0 install.
+
+-- pg_profiler_auto_correct() runs as its caller and records its attempts (also the proposals
+-- of a dry run); the purge removes old ones. 0.5.0 forgot to let profiler_admin do that.
+GRANT INSERT, UPDATE, DELETE ON pg_profiler_hist_corrections TO profiler_admin;
 
 -- On a standby the history tables are the primary's copy, so only the standby's own intervals
 -- in memory count.

@@ -672,6 +672,13 @@ ERROR:  permission denied for function pg_profiler_auto_correct
 RESET ROLE;
 DROP ROLE regress_corr_peon;
 DROP ROLE regress_corr_reader;
+-- admins record attempts when they run a round (a dry run records proposals)
+SELECT has_table_privilege('profiler_admin', 'pg_profiler_hist_corrections', 'INSERT, UPDATE, DELETE') AS admin_writes_attempts;
+ admin_writes_attempts 
+-----------------------
+ t
+(1 row)
+
 -- clean up
 SELECT pg_profiler_unforce(:qa);
  pg_profiler_unforce 
