@@ -642,10 +642,72 @@ noise (about 10 %). That is on the shortest possible statements, but it means th
 Already specified in [DESIGN.md](DESIGN.md) "Phase 2". Independent of A–E apart
 from using the span ids it adds to the record; schedule it whenever useful.
 
-### Phase G: persistence extras and replay  (L)
+### Phase G: persistence extras and replay  (L) — built
 Save traces to a table, load them back into the GUI, and a **replay** tool
 (captured text plus parameters, per-session ordering, speed factor, target
 server). Standby support (memory-only on standbys, UI-side archive).
+
+**Status: implemented** in four steps (extension version 0.6.0; user documentation in the
+README, "Saved traces and replay" and "Standbys"):
+
+- **G1, saved traces in the extension** (`src/sql_traces.rs`, almost all SQL). Three tables:
+  `pg_profiler_traces` (one row per trace: source, state, filter, limits, counters, the
+  server's `max_query_len`/`max_param_len` at capture time so a replay can tell clipped text),
+  `pg_profiler_trace_statements` (the columns of `pg_profiler()` plus the role and database
+  *names*, because OIDs do not travel) and `pg_profiler_trace_events`. Three ways to fill one:
+  `pg_profiler_trace_save()` copies the buffers now; `pg_profiler_trace_start()` starts a
+  recording that the **archiver** collects every second (it wakes every second while one runs,
+  every five otherwise; the statistics are still archived every five) until it is stopped, its
+  time is up or it holds `max_statements`; and `pg_profiler_trace_create()` /
+  `_append()` / `_stop()` for clients (file imports, standbys). The filter is a JSON object with
+  exactly the live trace's filters, checked by `pg_profiler_trace_filter()` and applied by
+  `pg_profiler_trace_match()`, so the UI, the server and the recorder filter alike. A recording
+  keeps cursors into both rings, counts statements the ring overwrote before it read them
+  (`lost`), never copies the UI's or its own statements, and stops when the server restarted
+  (the rings start again at zero). Readers read traces; admins write them (table privileges,
+  functions are `SECURITY INVOKER`).
+- **G2, the web UI**: "Save buffer…" and "● Record…" on the Live Trace (with the current filters),
+  a Saved Traces page (list, stop, delete, export, import a file, open a file locally) and a page
+  per trace. Large traces are filtered, counted and grouped in the database and read in pages
+  of 5,000; files are handled in the browser. The trace grid, filters and column choice became
+  components shared with the Live Trace. **Trace files** are JSON lines (a `trace` line, then
+  `statement` and `event` lines, 64-bit ids as strings), streamed by the server for export and
+  read in batches of 1,000 for import (a failed import leaves nothing behind).
+- **G3, `pg_profiler_replay`** (`ui/replay`, shipped in the UI image): reads a file or a saved
+  trace, splits the top-level statements into sessions (process id, split at its logouts),
+  gives each session its own connection and runs its statements in order, each no earlier
+  than its offset in the trace divided by `--speed`, so cross-session timing and lock waits are
+  reproduced. Parameters, as `BuildParamLogString` wrote them, are inlined as literals by a small
+  lexer that skips strings, quoted names, comments and dollar quotes. Skipped, with the reason
+  counted: masked or clipped text, missing or clipped parameters, client `COPY`, and writes
+  under `--read-only` (which also makes the sessions read-only). Dry run by default; `--execute`
+  needs `--target`. The summary compares outcomes with the trace (failed as before / only now),
+  lists queries that got slower and the largest delay behind schedule; `--report` writes one
+  JSON line per statement.
+- **G4, standbys**: on a standby `pg_profiler_runtime_stats` now shows only the standby's own
+  intervals (the history tables there are the primary's copy, which made the view mix the
+  primary's history with the standby's last intervals). Saving and recording raise a clear
+  error on a standby. The UI records a standby itself (the "UI-side archive"): with
+  `PROFILER_ARCHIVE_DB_URL` pointing at the primary's archive database, saving and recording
+  read the standby's rings through the reader connection (filtered by the extension's own
+  functions on the standby) and append to a client trace on the primary. That recording lives
+  in the UI process. `docker-compose.standby.yml` adds a streaming standby and a second UI.
+- **Tests:** pg_regress `traces` (filters, saving, recordings with limits and stops, client
+  traces, permissions) on 17, 18 and 19; the upgrade test from 0.1.0 to 0.6.0; vitest for the
+  trace files and filters; Rust tests for the replay tool (parameter parsing and inlining,
+  sessions, timestamps, the summary) and the server; `scripts/e2e-ui.sh` (saved traces through
+  the API), `scripts/e2e-replay.sh` (a two-session trace with a transaction, parameters and an
+  expected duplicate-key error replays with the same outcome and the same rows; the demo
+  workload replays read-only and shows up in the trace) and `scripts/e2e-standby.sh`; a
+  browser check of the Saved Traces pages.
+- **Found while building it:** `current_setting()` returns the length settings with their unit
+  (`2kB`), so they are read from `pg_settings`; and, from phase E3, `profiler_admin` could not
+  write `pg_profiler_hist_corrections`, so a correction round run from the UI failed once there
+  was something to record (fixed with a grant in 0.6.0).
+- **Not done:** archiving a standby's *statistics* (that needs a server column in the history
+  tables and in every report; the standby keeps them in memory), resuming a UI recording after
+  the UI restarts, replaying prepared statements as prepared statements, TLS in the replay tool,
+  and a replay started from the UI.
 
 ### Phase H: PostgreSQL 19 support  (M) — built
 
@@ -681,7 +743,7 @@ what we did about it:
 
 ### Suggested order
 `A → H → D1 (parallel with B) → C → D2 → E0 → E1/E2/E3 → G`, with F slotted in
-wherever OTLP is wanted. A, H, B, C, D1, D2, E0, E1, E2, E3 and E4 are done; G is next, with F wherever OTLP is wanted.
+wherever OTLP is wanted. A, H, B, C, D1, D2, E0, E1, E2, E3, E4 and G are done; F (OTLP export) is what is left.
 
 ## 6. Cross-cutting concerns
 

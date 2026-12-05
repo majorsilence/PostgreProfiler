@@ -55,7 +55,13 @@ docker compose -f docker-compose.yml -f docker-compose.demo.yml up --build
   resume, find in statements and parameters, filter by application, user, database,
   type, minimum duration, errors and top level, choose columns, group by statement,
   application, user or session, open an execution to see the full statement, its
-  buffers and its stored plan, and export the filtered rows as CSV.
+  buffers and its stored plan, and export the filtered rows as CSV or as a trace file.
+  Admins can **save the buffer** as a trace or start a **recording** that the server
+  keeps collecting (see [Saved traces and replay](#saved-traces-and-replay)).
+- **Saved Traces:** the traces kept in tables. Open one to filter and group it (in the
+  database, so large traces work), read its events, export it as a file or as CSV, and
+  stop or delete it. A trace file can be opened in the browser without saving it, or
+  (admins) imported as a new trace.
 - **Running Now:** the statements running right now with their wait events and a
   tree of who blocks whom. A session that is idle in a transaction and holds locks
   others wait for appears as its own root. Admins can cancel a statement or
@@ -121,13 +127,29 @@ Statements run by the UI itself (`application_name = pg_profiler_ui`) are not sh
 Query text and parameters are as sensitive in the UI as in the database; anyone who
 can sign in sees everything `profiler_reader` sees.
 
+**Replay:** the UI image also holds `pg_profiler_replay`, which runs a saved trace or
+a trace file again on another server (see [Saved traces and replay](#saved-traces-and-replay)).
+
+**Standbys:** the UI can watch a hot standby (point `PROFILER_DB_URL` at it; the demo
+does this with `docker-compose.standby.yml`, which adds a standby and a second UI on port 8081). The
+standby's statistics are kept in memory only; the history, the plan control lists
+and the saved traces you see are the primary's (replicated). A standby is read-only,
+so to save or record its trace set `PROFILER_ARCHIVE_DB_URL` to the primary's archive
+database (a member of `profiler_admin`): the UI then reads the standby's buffers and
+writes the trace there. Such a recording runs in the UI process.
+
 **Building and testing** happen in Docker: `docker build ui/` runs the web app's
 unit tests (vitest) and the server's tests, and `scripts/e2e-ui.sh` checks login,
 permissions, the endpoints, the live stream and the admin actions against the demo
 stack, and its `ui` job also waits for the first archived interval and reads the
 Query Store endpoints back, sets and removes a hint, forces and un-forces a plan
-(or, without the back end, checks that the UI says what is missing) and runs a
-correction check.
+(or, without the back end, checks that the UI says what is missing), runs a
+correction check, and saves, reads, groups, exports, imports, records and deletes
+traces. `scripts/e2e-replay.sh` replays a small trace into a scratch database and the
+demo workload read-only (also in CI). `scripts/e2e-standby.sh` runs against the demo
+with `docker-compose.standby.yml` (a streaming standby and a second UI on port 8081;
+the primary must be created with that file, which allows replication) and checks the
+standby's statistics and that its UI saves and records into the primary.
 
 ## Upgrading
 
@@ -138,7 +160,10 @@ the package; `scripts/test-upgrade.sh` checks that an upgraded database matches 
 fresh install. **0.2.0** adds the statistics, history and reports (it needs the new
 library; the 0.1.0 SQL objects are unchanged). **0.3.0** adds query hints (also
 only additions, and it needs the new library). **0.4.0** adds plan forcing (the same). **0.5.0** adds automatic plan correction (the same, and a
-new history table; it changes `pg_profiler_purge`). To cut a release: bump `version` in
+new history table; it changes `pg_profiler_purge`). **0.6.0** adds saved traces (three
+tables and the `pg_profiler_trace_*` functions; it needs the new library, whose archiver
+collects recordings) and changes `pg_profiler_runtime_stats` so that a standby shows only
+its own statistics. To cut a release: bump `version` in
 `Cargo.toml`, add `sql/pg_profiler--<old>--<new>.sql`, keep the old install script
 under `tests/upgrade/`, and extend the upgrade test.
 
@@ -484,13 +509,80 @@ SELECT * FROM pg_profiler_auto_correct();
   forced applies. The settings can be changed per session by a superuser for `pg_profiler_auto_correct()`
   and in `postgresql.conf` for the archiver.
 
+### Saved traces and replay
+
+A trace can be kept in tables, in the database you run the functions in (use the archive
+database, where the archiver collects recordings and the web UI looks):
+
+```sql
+-- copy what the buffers hold now (here: only top-level statements of the "checkout" app)
+SELECT pg_profiler_trace_save('before the release', '{"application": "checkout", "top_level_only": true}');
+
+-- record from now on: the archiver copies new statements and events every second until the
+-- recording is stopped, the duration is over or it holds max_statements statements
+SELECT pg_profiler_trace_start('night batch', '{"min_ms": 5}', max_statements => 500000, duration => '2 hours');
+SELECT pg_profiler_trace_stop(2);
+
+SELECT id, name, source, state, statements, events, lost, note FROM pg_profiler_traces;
+SELECT start_time, username, datname, exec_time_ms, query, params
+  FROM pg_profiler_trace_statements WHERE trace_id = 2 ORDER BY seq;
+SELECT pg_profiler_trace_delete(1);
+```
+
+The filter is a JSON object with the live trace's filters: `text` (in the statement,
+parameters, application or SQLSTATE), `application`, `user`, `database` (parts of the
+name, ignoring case), `cmd` (`select`, `insert`, ..., `utility`), `min_ms`, `errors_only`
+and `top_level_only`; events only use the application, user and database filters.
+`pg_profiler_trace_statements` has the columns of `pg_profiler()` plus `username` and
+`datname`, the names at the time (OIDs mean nothing on another server). `lost` counts
+statements the buffer overwrote before the recording read them (raise
+`pg_profiler.buffer_size` or filter more). The web UI's own statements are never saved.
+Saved traces are not purged; delete them when done. `pg_profiler_trace_create()`,
+`pg_profiler_trace_append()` and `pg_profiler_trace_stop()` let a client add rows it read
+elsewhere (the UI uses them to import files and to record standbys).
+
+**Replay.** `pg_profiler_replay` (built with the web UI, in its image) runs a trace
+again on another server:
+
+```sh
+# what would be replayed (nothing runs without --execute)
+pg_profiler_replay --source postgres://me@prod-archive/postgres --trace 'night batch'
+# run it on a test server, at twice the original pace, each session in its own database
+pg_profiler_replay --file night_batch.ndjson --target postgres://me@test/postgres     --databases --speed 2 --execute --report outcome.ndjson
+```
+
+Each session of the trace (a process id, split at its logouts) gets its own connection,
+and its top-level statements run in their order, each no earlier than its time in the
+trace divided by `--speed` (`0` runs them as fast as possible, which keeps the order
+within each session only). Sessions therefore overlap, and wait for each other's locks,
+as they did. Captured bind parameters are put into the text as literals, so plans can
+differ from those of prepared statements. Not replayed: nested statements (their function
+runs them), text that was clipped (`pg_profiler.max_query_len`) or masked, statements
+whose parameters were not captured (`pg_profiler.capture_params` with
+`max_param_len` > 0) or were clipped, and `COPY` to or from the client. `--read-only`
+runs only statements that read, in read-only sessions; `--set-role` switches each session
+to its original user; `--databases` uses each session's own database. At the end it
+reports how many statements succeeded, failed as in the trace or failed only now, the
+queries that got slower, and how far it fell behind schedule; `--report` writes the
+outcome of every statement. Connections are made without TLS.
+
+### Standbys
+
+On a hot standby the hooks, buffers, running table, events and statistics work as on a
+primary (in memory). The archiver does not run there, so nothing is stored, and
+`pg_profiler_runtime_stats` shows only the standby's own intervals in memory (the history
+tables are the primary's copy). Query hints are kept in memory and work on a standby; plan
+forcing on 17 and 18 writes `pg_hint_plan`'s table and therefore does not. Saving and
+recording traces need a writable database; the web UI can record a standby into the
+primary (see [Web UI](#web-ui)).
+
 ### Roles and privileges
 
 | Who | Can |
 |---|---|
 | anyone | read rows (query text, parameters and event detail of other users' statements show `<insufficient privilege>`) |
-| superuser, `pg_read_all_stats`, **`profiler_reader`** | see all text |
-| **`profiler_admin`** | also `pg_profiler_reset()`, manage capture rules, set or remove query hints, and force or unforce plans, run `pg_profiler_auto_correct()` |
+| superuser, `pg_read_all_stats`, **`profiler_reader`** | see all text (`profiler_reader`: also read the saved traces) |
+| **`profiler_admin`** | also `pg_profiler_reset()`, manage capture rules, set or remove query hints, and force or unforce plans, run `pg_profiler_auto_correct()`, save, record, import and delete traces |
 
 `profiler_reader` and `profiler_admin` are created by `CREATE EXTENSION`; grant
 `profiler_reader` to the account a monitoring tool uses. The SQL surface
