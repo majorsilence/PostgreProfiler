@@ -33,6 +33,8 @@ export interface TraceStatus {
   max_query_len: number
   max_param_len: number
   capture_params: boolean
+  /** The UI has a connection to the primary's archive database (for standbys). */
+  archive_configured?: boolean
 }
 
 /** The filters as the extension takes them (`pg_profiler_trace_filter`). */

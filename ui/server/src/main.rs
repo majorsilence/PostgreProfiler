@@ -9,6 +9,7 @@ mod control;
 mod db;
 mod error;
 mod qs;
+mod recorder;
 mod stream;
 mod traces;
 
@@ -68,6 +69,13 @@ async fn main() {
         })
     });
 
+    let archive = cfg.archive_db_url.as_deref().map(|u| {
+        db::pool(u, 2).unwrap_or_else(|e| {
+            eprintln!("configuration error: PROFILER_ARCHIVE_DB_URL: {e}");
+            std::process::exit(2)
+        })
+    });
+
     let hub = stream::Hub::new();
     hub.spawn(reader.clone());
     let state = Arc::new(api::AppState {
@@ -75,6 +83,8 @@ async fn main() {
         admin,
         admin_cfg,
         targets: std::sync::Mutex::new(std::collections::HashMap::new()),
+        archive,
+        recorders: recorder::Recorders::default(),
         auth: auth::Auth::new(cfg.users, cfg.session_hours),
         hub,
         cookie_secure: cfg.cookie_secure,

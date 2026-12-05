@@ -3,13 +3,16 @@
 //!
 //! The traces live in the tables of the database the UI is connected to, which should be the
 //! archive database: the archiver collects recordings only there. Reading uses the reader
-//! connection; every change needs the admin role and the admin connection.
+//! connection; every change needs the admin role and the admin connection. When the UI watches
+//! a standby, which is read-only, changes go to the primary's archive database
+//! (`PROFILER_ARCHIVE_DB_URL`) and the UI saves and records the standby itself (`recorder`).
 
 use crate::api::{admin_pool, require_admin, AppState};
 use crate::auth::Session;
 use crate::control::action_error;
 use crate::db;
 use crate::error::ApiError;
+use crate::recorder;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -74,6 +77,21 @@ fn flag(v: &Value, name: &str) -> bool {
     v.get(name).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// Where changes go: the admin connection, or on a standby the primary's archive database.
+/// The flag says whether the UI is watching a standby.
+fn writer(s: &AppState, status: &Value) -> Result<(deadpool_postgres::Pool, bool), ApiError> {
+    if flag(status, "in_recovery") {
+        return s.archive.clone().map(|p| (p, true)).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "this server is a standby and read-only: set PROFILER_ARCHIVE_DB_URL to the primary's archive database \
+                 to save and record its traces",
+            )
+        });
+    }
+    Ok((admin_pool(s)?.clone(), false))
+}
+
 async fn require_traces(s: &AppState) -> Result<Value, ApiError> {
     let status = db::one(&s.reader, STATUS, &[]).await?;
     if !flag(&status, "available") {
@@ -87,7 +105,10 @@ async fn require_traces(s: &AppState) -> Result<Value, ApiError> {
 
 /// GET /api/traces: the saved traces, newest first, and where they are kept.
 pub async fn list(State(s): State<Shared>) -> Result<Json<Value>, ApiError> {
-    let status = db::one(&s.reader, STATUS, &[]).await?;
+    let mut status = db::one(&s.reader, STATUS, &[]).await?;
+    if let Some(o) = status.as_object_mut() {
+        o.insert("archive_configured".into(), json!(s.archive.is_some()));
+    }
     let traces = if flag(&status, "available") {
         db::rows(
             &s.reader,
@@ -327,10 +348,16 @@ pub async fn save(
     Json(b): Json<SaveBody>,
 ) -> Result<Json<Value>, ApiError> {
     require_admin(&session)?;
-    require_traces(&s).await?;
+    let status = require_traces(&s).await?;
     let name = trace_name(&b.name)?;
     let note = format!("saved by {} in the web UI", session.user);
-    let client = admin_pool(&s)?.get().await.map_err(ApiError::db)?;
+    let (pool, standby) = writer(&s, &status)?;
+    if standby {
+        let id = recorder::save(&s, &pool, &name, &b.filter.json(), &note).await?;
+        tracing::info!("{} saved the standby's buffers as trace {id}", session.user);
+        return Ok(Json(json!({ "id": id })));
+    }
+    let client = pool.get().await.map_err(ApiError::db)?;
     let id: i64 = client
         .query_one("SELECT pg_profiler_trace_save($1::text, $2::jsonb, $3::text)", &[&name, &b.filter.json(), &note])
         .await
@@ -357,14 +384,19 @@ pub async fn start(
 ) -> Result<Json<Value>, ApiError> {
     require_admin(&session)?;
     let status = require_traces(&s).await?;
-    if flag(&status, "in_recovery") {
-        return Err(ApiError::new(StatusCode::CONFLICT, "this server is a standby: it cannot record a trace itself"));
-    }
     let name = trace_name(&b.name)?;
-    let note = format!("started by {} in the web UI", session.user);
     let max = b.max_statements.filter(|n| *n > 0);
-    let duration = b.duration_s.filter(|d| *d > 0.0);
-    let client = admin_pool(&s)?.get().await.map_err(ApiError::db)?;
+    let duration = b.duration_s.filter(|d| *d > 0.0 && d.is_finite());
+    let (pool, standby) = writer(&s, &status)?;
+    if standby {
+        let note = format!("recorded from a standby by {} in the web UI", session.user);
+        let d = duration.map(std::time::Duration::from_secs_f64);
+        let id = recorder::start(s.clone(), pool, &name, b.filter.json(), max, d, &note).await?;
+        tracing::info!("{} started recording the standby into trace {id}", session.user);
+        return Ok(Json(json!({ "id": id, "status": status })));
+    }
+    let note = format!("started by {} in the web UI", session.user);
+    let client = pool.get().await.map_err(ApiError::db)?;
     let id: i64 = client
         .query_one(
             "SELECT pg_profiler_trace_start($1::text, $2::jsonb, $3::bigint, \
@@ -385,8 +417,20 @@ pub async fn stop(
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
     require_admin(&session)?;
-    require_traces(&s).await?;
-    let client = admin_pool(&s)?.get().await.map_err(ApiError::db)?;
+    let status = require_traces(&s).await?;
+    // a recording of this process finishes by itself after its last round
+    if s.recorders.stop(id) {
+        for _ in 0..50 {
+            if !s.recorders.is_running(id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        tracing::info!("{} stopped recording trace {id}", session.user);
+        return Ok(Json(json!({ "stopped": true })));
+    }
+    let (pool, _) = writer(&s, &status)?;
+    let client = pool.get().await.map_err(ApiError::db)?;
     let stopped: bool = client
         .query_one("SELECT pg_profiler_trace_stop($1::bigint)", &[&id])
         .await
@@ -403,8 +447,12 @@ pub async fn delete(
     Path(id): Path<i64>,
 ) -> Result<Json<Value>, ApiError> {
     require_admin(&session)?;
-    require_traces(&s).await?;
-    let client = admin_pool(&s)?.get().await.map_err(ApiError::db)?;
+    let status = require_traces(&s).await?;
+    if s.recorders.is_running(id) {
+        return Err(ApiError::new(StatusCode::CONFLICT, "stop the recording before deleting it"));
+    }
+    let (pool, _) = writer(&s, &status)?;
+    let client = pool.get().await.map_err(ApiError::db)?;
     let deleted: bool = client
         .query_one("SELECT pg_profiler_trace_delete($1::bigint)", &[&id])
         .await
@@ -445,9 +493,9 @@ pub async fn import(
     body: Body,
 ) -> Result<Json<Value>, ApiError> {
     require_admin(&session)?;
-    require_traces(&s).await?;
+    let status = require_traces(&s).await?;
     let bad = |m: String| ApiError::new(StatusCode::BAD_REQUEST, m);
-    let pool = admin_pool(&s)?;
+    let (pool, _) = writer(&s, &status)?;
     let client = pool.get().await.map_err(ApiError::db)?;
 
     let mut stream = body.into_data_stream().map_err(|e| e.to_string());

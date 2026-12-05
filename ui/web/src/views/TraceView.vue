@@ -110,7 +110,10 @@ const recordWarning = computed(() => {
   const s = status.value
   if (!s) return ''
   if (!s.available) return 'Saved traces need version 0.6.0 of the extension (ALTER EXTENSION pg_profiler UPDATE).'
-  if (s.in_recovery) return 'This server is a standby and cannot record. Export the trace to a file instead.'
+  if (s.in_recovery)
+    return s.archive_configured
+      ? 'This server is a standby: the web UI records it into the primary’s archive database, as long as the UI runs.'
+      : 'This server is a standby and cannot record. Set PROFILER_ARCHIVE_DB_URL to the primary’s archive database, or export the trace to a file.'
   if (s.database !== s.archive_database)
     return `Recordings are collected in the archive database “${s.archive_database}”, but the UI is connected to “${s.database}”: nothing would be collected.`
   if (!s.archiver_running) return 'The archiver is not running, so the recording would not be collected.'

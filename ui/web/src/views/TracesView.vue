@@ -93,7 +93,9 @@ const warning = computed(() => {
   if (!s) return ''
   if (!s.available) return 'Saved traces need version 0.6.0 of the extension in this database (ALTER EXTENSION pg_profiler UPDATE).'
   if (s.in_recovery)
-    return 'This server is a standby: it is read-only, so it cannot save or record traces. The traces listed are the primary’s.'
+    return s.archive_configured
+      ? 'This server is a standby. Its traces are saved and recorded into the primary’s archive database (recordings by the web UI, while it runs); the list shows the primary’s traces as replicated here.'
+      : 'This server is a standby: it is read-only, so it cannot save or record traces (set PROFILER_ARCHIVE_DB_URL to the primary’s archive database). The traces listed are the primary’s.'
   if (s.database !== s.archive_database)
     return `The UI is connected to “${s.database}”, but recordings are collected in the archive database “${s.archive_database}”. Point PROFILER_DB_URL and PROFILER_ADMIN_DB_URL there.`
   return ''
@@ -119,7 +121,7 @@ const warning = computed(() => {
     <div class="toolbar">
       <button @click="fileInput?.click()">Open a file…</button>
       <input ref="fileInput" type="file" accept=".ndjson,.jsonl,.json,application/x-ndjson" hidden @change="openFile" />
-      <template v-if="canAdmin && status?.available && !status.in_recovery">
+      <template v-if="canAdmin && status?.available && (!status.in_recovery || status.archive_configured)">
         <button :disabled="busy" @click="uploadInput?.click()">Import a file…</button>
         <input ref="uploadInput" type="file" accept=".ndjson,.jsonl,.json,application/x-ndjson" hidden @change="uploadFile" />
       </template>

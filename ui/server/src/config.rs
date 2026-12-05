@@ -6,6 +6,9 @@
 //!   `pg_signal_backend` for cancel/terminate). Without it the admin actions are
 //!   switched off. Plan forcing and hints reuse it with the name of the query's
 //!   database, so the role must be allowed to connect to those databases too.
+//! * `PROFILER_ARCHIVE_DB_URL` (optional): when the UI watches a hot standby, a role in
+//!   `profiler_admin` on the primary's archive database. Saved traces are written there (the
+//!   standby is read-only), and the UI saves and records the standby's trace into it.
 //! * `UI_LISTEN` (default `0.0.0.0:8080`).
 //! * Users: `UI_USERS` / `UI_USERS_FILE` hold lines `name:role:argon2-hash` with
 //!   role `admin` or `viewer` (create hashes with `pg_profiler_ui hash-password`);
@@ -19,6 +22,7 @@ use std::net::SocketAddr;
 pub struct Config {
     pub db_url: String,
     pub admin_db_url: Option<String>,
+    pub archive_db_url: Option<String>,
     pub listen: SocketAddr,
     pub users: Vec<User>,
     pub session_hours: u64,
@@ -71,6 +75,7 @@ impl Config {
         Ok(Config {
             db_url,
             admin_db_url: env("PROFILER_ADMIN_DB_URL"),
+            archive_db_url: env("PROFILER_ARCHIVE_DB_URL"),
             listen,
             users,
             session_hours: env("UI_SESSION_HOURS").and_then(|v| v.parse().ok()).unwrap_or(12),

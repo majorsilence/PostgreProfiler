@@ -1,0 +1,47 @@
+# A hot standby of the demo database, and a second web UI that watches it (port 8081).
+# The standby's UI saves and records traces into the primary (PROFILER_ARCHIVE_DB_URL).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.standby.yml up --build -d
+#   open http://localhost:8081 : admin / admin
+#
+# Demo credentials only.
+services:
+  db:
+    volumes:
+      - ./docker/replication-init.sh:/docker-entrypoint-initdb.d/20-replication.sh:ro
+
+  standby:
+    build:
+      context: .
+      target: postgres
+      args:
+        PG_MAJOR: ${PG_MAJOR:-18}
+    depends_on:
+      db:
+        condition: service_healthy
+    user: postgres
+    entrypoint: ["bash", "/standby.sh"]
+    environment:
+      PGPASSWORD: postgres
+    volumes:
+      - ./docker/standby.sh:/standby.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U postgres -d postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  ui-standby:
+    build:
+      context: ./ui
+    depends_on:
+      standby:
+        condition: service_healthy
+    environment:
+      PROFILER_DB_URL: postgres://profiler_ui:profiler_ui@standby:5432/postgres
+      PROFILER_ADMIN_DB_URL: postgres://profiler_ui_admin:profiler_ui_admin@standby:5432/postgres
+      PROFILER_ARCHIVE_DB_URL: postgres://profiler_ui_admin:profiler_ui_admin@db:5432/postgres
+      UI_ADMIN_PASSWORD: admin
+      UI_VIEWER_PASSWORD: viewer
+    ports:
+      - "8081:8080"

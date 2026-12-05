@@ -33,6 +33,10 @@ pub struct AppState {
     pub admin_cfg: Option<tokio_postgres::Config>,
     /// Admin pools of other databases, by OID.
     pub targets: Mutex<HashMap<u32, Pool>>,
+    /// The primary's archive database, for saving and recording the traces of a standby.
+    pub archive: Option<Pool>,
+    /// Standby recordings run by this process.
+    pub recorders: crate::recorder::Recorders,
     pub auth: Auth,
     pub hub: Arc<Hub>,
     pub cookie_secure: bool,
