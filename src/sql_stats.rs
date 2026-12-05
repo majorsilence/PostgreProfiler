@@ -419,12 +419,14 @@ GRANT EXECUTE ON FUNCTION pg_profiler_ensure_partition(timestamptz) TO profiler_
 GRANT EXECUTE ON FUNCTION pg_profiler_purge(int, bigint, int) TO profiler_admin;
 
 -- Statistics per interval: the history plus the intervals still only in memory
--- (those newer than the newest archived one, so no row is counted twice).
+-- (those newer than the newest archived one, so no row is counted twice). On a standby the
+-- history tables are the primary's copy, so only the standby's own intervals in memory count.
 CREATE VIEW pg_profiler_runtime_stats AS
-    SELECT * FROM pg_profiler_hist_stats
+    SELECT * FROM pg_profiler_hist_stats WHERE NOT pg_is_in_recovery()
     UNION ALL
     SELECT * FROM pg_profiler_stats_memory(true) m
-     WHERE m.interval_start > coalesce((SELECT max(interval_start) FROM pg_profiler_hist_stats), '-infinity');
+     WHERE pg_is_in_recovery()
+        OR m.interval_start > coalesce((SELECT max(interval_start) FROM pg_profiler_hist_stats), '-infinity');
 
 -- Query texts: the history plus what is cached in memory.
 CREATE VIEW pg_profiler_queries AS

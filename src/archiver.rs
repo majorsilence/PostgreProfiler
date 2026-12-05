@@ -23,6 +23,10 @@ use std::time::Duration;
 /// that were finishing at the boundary are counted.
 const GRACE_US: i64 = 2_000_000;
 const POLL: Duration = Duration::from_secs(5);
+/// How often the statistics are archived, a little under `POLL` so a wake-up is not missed.
+const CYCLE_EVERY_US: i64 = 4_900_000;
+/// How often running trace recordings are collected.
+const RECORD_POLL: Duration = Duration::from_secs(1);
 /// How often the retention policy runs.
 const PURGE_EVERY_US: i64 = 3_600_000_000;
 
@@ -80,16 +84,22 @@ pub extern "C-unwind" fn pg_profiler_archiver_main(_arg: pg_sys::Datum) {
     log(&format!("started, archive database \"{db}\""));
 
     let mut state = State::default();
-    while BackgroundWorker::wait_latch(Some(POLL)) {
+    // While a trace is being recorded the worker wakes every second, so that the statement
+    // buffer is read before it wraps; the statistics are still archived every five seconds.
+    let mut recording = false;
+    let mut last_cycle = 0i64;
+    while BackgroundWorker::wait_latch(Some(if recording { RECORD_POLL } else { POLL })) {
         if BackgroundWorker::sighup_received() {
             unsafe { pg_sys::ProcessConfigFile(pg_sys::GucContext::PGC_SIGHUP) };
         }
-        if !gucs::ARCHIVE.get() {
-            continue;
+        recording = record(&mut state);
+        if gucs::ARCHIVE.get() && now() - last_cycle >= CYCLE_EVERY_US {
+            last_cycle = now();
+            cycle(&mut state, false);
         }
-        cycle(&mut state, false);
     }
     // Shutting down: keep what the interval in progress has collected.
+    record(&mut state);
     if gucs::ARCHIVE.get() {
         cycle(&mut state, true);
     }
@@ -192,6 +202,53 @@ fn cycle(state: &mut State, final_flush: bool) {
     if !final_flush && t - state.last_purge_ts > PURGE_EVERY_US {
         state.last_purge_ts = t;
         purge(state);
+    }
+}
+
+/// Collect the trace recordings that are running (see `pg_profiler_trace_start`). True while at
+/// least one is. Recordings are collected whether or not statistics are archived.
+fn record(state: &mut State) -> bool {
+    if unsafe { pg_sys::RecoveryInProgress() } || !prepare(state) {
+        return false;
+    }
+    let schema = state.schema.clone().unwrap_or_default();
+    let result = in_transaction(|| -> Result<Vec<(i64, String, String, i64)>, String> {
+        set_search_path(&schema)?;
+        // the archive database may still have an extension older than 0.6.0
+        let present = Spi::get_one::<bool>("SELECT to_regprocedure('pg_profiler_trace_collect(int)') IS NOT NULL")
+            .map_err(|e| e.to_string())?
+            .unwrap_or(false);
+        if !present {
+            return Ok(Vec::new());
+        }
+        Spi::connect(|c| {
+            let t = c.select("SELECT trace_id, name, state, statements FROM pg_profiler_trace_collect()", None, &[])?;
+            let mut out = Vec::new();
+            for r in t {
+                out.push((
+                    r.get::<i64>(1)?.unwrap_or(0),
+                    r.get::<String>(2)?.unwrap_or_default(),
+                    r.get::<String>(3)?.unwrap_or_default(),
+                    r.get::<i64>(4)?.unwrap_or(0),
+                ));
+            }
+            Ok::<_, pgrx::spi::Error>(out)
+        })
+        .map_err(|e| e.to_string())
+    });
+    match result.and_then(|r| r) {
+        Ok(traces) => {
+            for (id, name, st, n) in &traces {
+                if st != "recording" {
+                    log(&format!("trace recording {id} (\"{name}\") stopped with {n} statements"));
+                }
+            }
+            traces.iter().any(|(_, _, st, _)| st == "recording")
+        }
+        Err(e) => {
+            warn_rarely(state, &format!("collecting trace recordings failed: {e}"));
+            false
+        }
     }
 }
 

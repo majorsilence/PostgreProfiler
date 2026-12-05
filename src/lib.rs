@@ -18,6 +18,7 @@ mod sampler;
 mod sql;
 mod sql_correct;
 mod sql_stats;
+mod sql_traces;
 mod stats;
 mod translate;
 

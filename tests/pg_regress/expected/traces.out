@@ -1,0 +1,284 @@
+-- saved traces: saving the buffers, recordings, client traces, filters and permissions
+SET pg_profiler.track = 'top';
+SELECT pg_profiler_reset();
+ pg_profiler_reset 
+-------------------
+ 
+(1 row)
+
+SELECT 1 AS regress_trace_a;
+ regress_trace_a 
+-----------------
+               1
+(1 row)
+
+SELECT 2 AS regress_trace_b;
+ regress_trace_b 
+-----------------
+               2
+(1 row)
+
+SELECT 1 / 0 AS regress_trace_err;
+ERROR:  division by zero
+-- filters are checked, and empty entries dropped
+SELECT pg_profiler_trace_filter('{"text": "", "min_ms": 0, "errors_only": false, "user": "x"}');
+ pg_profiler_trace_filter 
+--------------------------
+ {"user": "x"}
+(1 row)
+
+SELECT pg_profiler_trace_filter(NULL);
+ pg_profiler_trace_filter 
+--------------------------
+ {}
+(1 row)
+
+SELECT pg_profiler_trace_filter('{"bogus": 1}');
+ERROR:  unknown trace filter "bogus"
+SELECT pg_profiler_trace_filter('{"cmd": "drop"}');
+ERROR:  unknown statement type "drop"
+SELECT pg_profiler_trace_filter('{"min_ms": "slow"}');
+ERROR:  min_ms must be a number, errors_only and top_level_only true or false
+SELECT pg_profiler_trace_filter('[1]');
+ERROR:  a trace filter must be a JSON object
+-- save what the buffers hold: everything, and only the errors
+SELECT pg_profiler_trace_save('regress all') > 0 AS saved;
+ saved 
+-------
+ t
+(1 row)
+
+SELECT pg_profiler_trace_save('regress errors', '{"errors_only": true}') > 0 AS saved;
+ saved 
+-------
+ t
+(1 row)
+
+SELECT pg_profiler_trace_save('regress all');
+ERROR:  duplicate key value violates unique constraint "pg_profiler_traces_name_key"
+SELECT name, source, state, filter, statements > 0 AS has_rows, stopped IS NOT NULL AS stopped,
+       max_query_len = (SELECT setting::int FROM pg_settings WHERE name = 'pg_profiler.max_query_len') AS query_len
+  FROM pg_profiler_traces ORDER BY id;
+      name      | source | state |        filter         | has_rows | stopped | query_len 
+----------------+--------+-------+-----------------------+----------+---------+-----------
+ regress all    | buffer | done  | {}                    | t        | t       | t
+ regress errors | buffer | done  | {"errors_only": true} | t        | t       | t
+(2 rows)
+
+SELECT t.name, s.query, s.sqlstate, s.nesting, s.username = current_user AS username,
+       s.datname = current_database() AS datname
+  FROM pg_profiler_trace_statements s JOIN pg_profiler_traces t ON t.id = s.trace_id
+ WHERE s.query LIKE 'SELECT % AS regress_trace_%'
+ ORDER BY t.id, s.seq;
+      name      |               query               | sqlstate | nesting | username | datname 
+----------------+-----------------------------------+----------+---------+----------+---------
+ regress all    | SELECT 1 AS regress_trace_a       |          |       0 | t        | t
+ regress all    | SELECT 2 AS regress_trace_b       |          |       0 | t        | t
+ regress all    | SELECT 1 / 0 AS regress_trace_err | 22012    |       0 | t        | t
+ regress errors | SELECT 1 / 0 AS regress_trace_err | 22012    |       0 | t        | t
+(4 rows)
+
+-- a recording holds what runs after it started; this one stops after two statements
+SELECT pg_profiler_trace_start('regress rec', '{"application": "regress_rec_app"}', max_statements => 2) AS rec \gset
+WARNING:  the archiver collects recordings in database "postgres" only
+SET application_name = 'regress_rec_app';
+SELECT 10 AS regress_rec_1;
+ regress_rec_1 
+---------------
+            10
+(1 row)
+
+SELECT 11 AS regress_rec_2;
+ regress_rec_2 
+---------------
+            11
+(1 row)
+
+SELECT 12 AS regress_rec_3;
+ regress_rec_3 
+---------------
+            12
+(1 row)
+
+RESET application_name;
+SELECT name, state, statements, lost FROM pg_profiler_trace_collect();
+    name     | state | statements | lost 
+-------------+-------+------------+------
+ regress rec | done  |          2 |    0
+(1 row)
+
+SELECT s.query FROM pg_profiler_trace_statements s WHERE s.trace_id = :rec ORDER BY s.seq;
+           query            
+----------------------------
+ SELECT 10 AS regress_rec_1
+ SELECT 11 AS regress_rec_2
+(2 rows)
+
+SELECT state, note FROM pg_profiler_traces WHERE id = :rec;
+ state |                  note                   
+-------+-----------------------------------------
+ done  | stopped: it reached its statement limit
+(1 row)
+
+-- nothing left to collect
+SELECT count(*) AS collected FROM pg_profiler_trace_collect();
+ collected 
+-----------
+         0
+(1 row)
+
+-- stopping by hand collects what is new first
+SELECT pg_profiler_trace_start('regress rec 2', '{"application": "regress_rec_app", "cmd": "select"}') AS rec2 \gset
+WARNING:  the archiver collects recordings in database "postgres" only
+SET application_name = 'regress_rec_app';
+SELECT 13 AS regress_rec_4;
+ regress_rec_4 
+---------------
+            13
+(1 row)
+
+RESET application_name;
+SELECT pg_profiler_trace_stop(:rec2) AS stopped;
+ stopped 
+---------
+ t
+(1 row)
+
+SELECT pg_profiler_trace_stop(:rec2) AS stopped_again;
+ stopped_again 
+---------------
+ f
+(1 row)
+
+SELECT state, statements, note LIKE 'stopped by %' AS by_hand FROM pg_profiler_traces WHERE id = :rec2;
+ state | statements | by_hand 
+-------+------------+---------
+ done  |          1 | t
+(1 row)
+
+SELECT s.query FROM pg_profiler_trace_statements s WHERE s.trace_id = :rec2 ORDER BY s.seq;
+           query            
+----------------------------
+ SELECT 13 AS regress_rec_4
+(1 row)
+
+SELECT pg_profiler_trace_start('regress bad', duration => interval '-1 second');
+ERROR:  duration must be greater than zero
+SELECT pg_profiler_trace_start('regress bad', max_statements => 0);
+ERROR:  max_statements must be greater than zero
+-- client traces: rows added from outside (an imported file, a standby)
+SELECT pg_profiler_trace_create('regress client', server => 'elsewhere') AS cl \gset
+SELECT pg_profiler_trace_append(:cl,
+    '[{"seq": 1, "query": "SELECT $1", "params": "$1 = ''7''", "queryid": "-8886085649470066503",
+       "nesting": 0, "start_time": "2026-01-01T00:00:00Z", "exec_time_ms": 1.5, "datname": "shop"},
+      {"seq": 2, "query": "SELECT 2", "trace_id": 999}]',
+    '[{"seq": 1, "kind": "login", "pid": 7}]') AS added;
+ added 
+-------
+     2
+(1 row)
+
+SELECT pg_profiler_trace_append(:cl, '[{"seq": 2, "query": "again"}]') AS added_again;
+ added_again 
+-------------
+           0
+(1 row)
+
+SELECT seq, queryid, query, params, exec_time_ms, datname FROM pg_profiler_trace_statements WHERE trace_id = :cl ORDER BY seq;
+ seq |       queryid        |   query   |  params  | exec_time_ms | datname 
+-----+----------------------+-----------+----------+--------------+---------
+   1 | -8886085649470066503 | SELECT $1 | $1 = '7' |          1.5 | shop
+   2 |                      | SELECT 2  |          |              | 
+(2 rows)
+
+SELECT pg_profiler_trace_stop(:cl) AS stopped;
+ stopped 
+---------
+ t
+(1 row)
+
+SELECT name, source, state, server, statements, events, note FROM pg_profiler_traces WHERE id = :cl;
+      name      | source | state |  server   | statements | events | note 
+----------------+--------+-------+-----------+------------+--------+------
+ regress client | client | done  | elsewhere |          2 |      1 | 
+(1 row)
+
+SELECT pg_profiler_trace_append(:cl, '[]');
+ERROR:  rows can only be added to a trace made with pg_profiler_trace_create() that is not stopped
+SELECT pg_profiler_trace_append(:rec, '[]');
+ERROR:  rows can only be added to a trace made with pg_profiler_trace_create() that is not stopped
+SELECT pg_profiler_trace_append(-1, '[]');
+ERROR:  there is no trace -1
+-- permissions: readers read traces, admins change them
+CREATE ROLE regress_trace_reader;
+GRANT profiler_reader TO regress_trace_reader;
+SET ROLE regress_trace_reader;
+SELECT count(*) > 0 AS readable FROM pg_profiler_trace_statements;
+ readable 
+----------
+ t
+(1 row)
+
+SELECT pg_profiler_trace_save('regress by reader');
+ERROR:  permission denied for function pg_profiler_trace_save
+SELECT pg_profiler_trace_delete(:cl);
+ERROR:  permission denied for function pg_profiler_trace_delete
+RESET ROLE;
+CREATE ROLE regress_trace_admin;
+GRANT profiler_admin TO regress_trace_admin;
+SET ROLE regress_trace_admin;
+SELECT pg_profiler_trace_save('regress by admin') > 0 AS saved;
+ saved 
+-------
+ t
+(1 row)
+
+SELECT created_by FROM pg_profiler_traces WHERE name = 'regress by admin';
+     created_by      
+---------------------
+ regress_trace_admin
+(1 row)
+
+SELECT pg_profiler_trace_delete(id) AS deleted FROM pg_profiler_traces WHERE name = 'regress by admin';
+ deleted 
+---------
+ t
+(1 row)
+
+RESET ROLE;
+DROP ROLE regress_trace_reader;
+DROP ROLE regress_trace_admin;
+-- deleting a trace removes its rows
+SELECT pg_profiler_trace_delete(:cl) AS deleted;
+ deleted 
+---------
+ t
+(1 row)
+
+SELECT pg_profiler_trace_delete(:cl) AS deleted_again;
+ deleted_again 
+---------------
+ f
+(1 row)
+
+SELECT count(*) AS rows_left FROM pg_profiler_trace_statements WHERE trace_id = :cl;
+ rows_left 
+-----------
+         0
+(1 row)
+
+SELECT count(*) AS events_left FROM pg_profiler_trace_events WHERE trace_id = :cl;
+ events_left 
+-------------
+           0
+(1 row)
+
+SELECT pg_profiler_trace_delete(id) FROM pg_profiler_traces;
+ pg_profiler_trace_delete 
+--------------------------
+ t
+ t
+ t
+ t
+(4 rows)
+
