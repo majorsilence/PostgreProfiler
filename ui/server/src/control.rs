@@ -176,7 +176,7 @@ pub async fn query(State(s): State<Shared>, Query(q): Query<QueryRef>) -> Result
 
 /// An error of an admin action. The admin may see what the database said (it explains
 /// what is missing: a library that is not loaded, a setting that is not allowed, ...).
-fn action_error(e: tokio_postgres::Error) -> ApiError {
+pub(crate) fn action_error(e: tokio_postgres::Error) -> ApiError {
     match e.as_db_error() {
         Some(d) => {
             tracing::info!("admin action refused by the database: {}", d.message());

@@ -19,6 +19,8 @@ const router = createRouter({
     { path: '/store/waits', component: () => import('./views/WaitsView.vue') },
     { path: '/store/control', component: () => import('./views/ControlView.vue') },
     { path: '/store/query/:dbid/:queryid', component: () => import('./views/QueryView.vue') },
+    { path: '/traces', component: () => import('./views/TracesView.vue') },
+    { path: '/traces/:id', component: () => import('./views/SavedTraceView.vue') },
     { path: '/settings', component: () => import('./views/SettingsView.vue') },
     { path: '/:rest(.*)*', redirect: '/trace' },
   ],

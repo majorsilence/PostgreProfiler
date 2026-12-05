@@ -8,6 +8,7 @@ use crate::db;
 use crate::error::ApiError;
 use crate::qs;
 use crate::stream::Hub;
+use crate::traces;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -68,6 +69,16 @@ pub fn router(state: Shared) -> Router {
         .route("/control/hint", post(control::hint_set))
         .route("/control/unhint", post(control::hint_remove))
         .route("/control/correct", post(control::correct))
+        .route("/traces", get(traces::list))
+        .route("/traces/save", post(traces::save))
+        .route("/traces/start", post(traces::start))
+        .route("/traces/import", post(traces::import))
+        .route("/traces/{id}", get(traces::get_one).delete(traces::delete))
+        .route("/traces/{id}/statements", get(traces::statements))
+        .route("/traces/{id}/groups", get(traces::groups))
+        .route("/traces/{id}/events", get(traces::events))
+        .route("/traces/{id}/export", get(traces::export))
+        .route("/traces/{id}/stop", post(traces::stop))
         .route("/rules", post(rule_add))
         .route("/rules/{id}", delete(rule_remove))
         .route("/reset", post(reset))

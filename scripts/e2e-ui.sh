@@ -136,6 +136,53 @@ fi
 r=$(post /api/control/correct '{"dry_run":true}')
 [ "$(tail -1 <<<"$r")" = "200" ] && grep -q '"actions":' <<<"$r" || fail "a correction check could not be run: $r"
 
+# ---- Saved traces: save the buffer, read it back, export and import, record, delete
+grep -q '"available":true' <<<"$(get "$jar_viewer" /api/traces)" || fail "saved traces are not available"
+for req in "POST /api/traces/save" "POST /api/traces/start" "POST /api/traces/import" "POST /api/traces/1/stop" "DELETE /api/traces/1"; do
+  m=${req%% *}; p=${req#* }
+  [ "$(code -b "$jar_viewer" -X "$m" -H "$H" -H 'Content-Type: application/json' -d '{"name":"x"}' "$base$p")" = "403" ] || fail "viewer was allowed to $req"
+done
+id_of() { head -1 <<<"$1" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2; }
+r=$(post /api/traces/save '{"name":"e2e buffer","filter":{"top_level_only":true}}')
+[ "$(tail -1 <<<"$r")" = "200" ] || fail "the buffer could not be saved: $r"
+tid=$(id_of "$r")
+r=$(get "$jar_viewer" "/api/traces/$tid/statements?limit=5")
+grep -q '"total":[1-9]' <<<"$r" || fail "the saved trace has no statements: $r"
+grep -q '"queryid":"-\?[0-9]\{16,\}"' <<<"$r" || fail "64-bit query ids of a saved trace should be strings"
+[ "$(code -b "$jar_viewer" "$base/api/traces/$tid/statements?cmd=drop")" = "400" ] || fail "an unknown statement type was accepted"
+grep -q '"count":' <<<"$(get "$jar_viewer" "/api/traces/$tid/groups?by=queryid&application=checkout")" || fail "a saved trace could not be grouped"
+[ "$(code -b "$jar_viewer" "$base/api/traces/$tid/groups?by=bogus")" = "400" ] || fail "an unknown grouping was accepted"
+[ "$(post /api/traces/save '{"name":"e2e buffer"}' | tail -1)" = "400" ] || fail "a second trace with the same name was accepted"
+file=$(mktemp)
+curl -s -b "$jar_viewer" "$base/api/traces/$tid/export" -o "$file"
+head -1 "$file" | grep -q '"type": *"trace"' || fail "the export does not start with the trace"
+grep -q '"type": *"statement"' "$file" || fail "the export has no statements"
+r=$(curl -s -b "$jar_admin" -X POST -H "$H" -H 'Content-Type: application/x-ndjson' --data-binary @"$file" \
+     -w '\n%{http_code}' "$base/api/traces/import?name=e2e%20copy")
+rm -f "$file"
+[ "$(tail -1 <<<"$r")" = "200" ] || fail "the export could not be imported: $r"
+cid=$(id_of "$r")
+n_orig=$(get "$jar_viewer" "/api/traces/$tid" | grep -o '"statements":[0-9]*')
+n_copy=$(get "$jar_viewer" "/api/traces/$cid" | grep -o '"statements":[0-9]*')
+[ "$n_orig" = "$n_copy" ] || fail "the imported copy differs: $n_orig vs $n_copy"
+r=$(curl -s -b "$jar_admin" -X POST -H "$H" --data-binary 'not a trace' -w '\n%{http_code}' "$base/api/traces/import?name=e2e%20bad")
+[ "$(tail -1 <<<"$r")" = "400" ] || fail "a file that is not a trace was accepted: $r"
+grep -q 'e2e bad' <<<"$(get "$jar_viewer" /api/traces)" && fail "a refused import left a trace behind"
+r=$(post /api/traces/start '{"name":"e2e recording","max_statements":100000,"duration_s":600}')
+[ "$(tail -1 <<<"$r")" = "200" ] || fail "a recording could not be started: $r"
+rid=$(id_of "$r")
+for i in $(seq 1 20); do
+  grep -q '"statements":[1-9]' <<<"$(get "$jar_viewer" "/api/traces/$rid")" && break
+  sleep 1
+done
+grep -q '"statements":[1-9]' <<<"$(get "$jar_viewer" "/api/traces/$rid")" || fail "the archiver did not collect the recording"
+grep -q '"stopped":true' <<<"$(post /api/traces/$rid/stop '{}')" || fail "the recording could not be stopped"
+grep -q '"state":"done"' <<<"$(get "$jar_viewer" "/api/traces/$rid")" || fail "a stopped recording is not done"
+for t in "$tid" "$cid" "$rid"; do
+  [ "$(code -b "$jar_admin" -X DELETE -H "$H" "$base/api/traces/$t")" = "200" ] || fail "trace $t could not be deleted"
+done
+[ "$(code -b "$jar_viewer" "$base/api/traces/$tid")" = "404" ] || fail "a deleted trace is still there"
+
 # logging out ends the session
 [ "$(code -b "$jar_viewer" -X POST -H "$H" "$base/api/logout")" = "200" ] || fail "logout failed"
 echo "UI end-to-end OK"

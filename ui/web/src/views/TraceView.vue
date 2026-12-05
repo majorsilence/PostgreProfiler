@@ -1,27 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { api } from '../api'
-import { columns, defaultColumnIds } from '../lib/columns'
-import { subscribe } from '../lib/feed'
-import { formatBytes, formatMs, formatDateTime } from '../lib/format'
+import { RouterLink } from 'vue-router'
+import { api, session } from '../api'
+import ColumnPicker from '../components/ColumnPicker.vue'
+import TraceFilters from '../components/TraceFilters.vue'
+import TraceGrid from '../components/TraceGrid.vue'
+import { activeColumns } from '../lib/columnState'
+import { subscribe, type EventRow } from '../lib/feed'
 import { loadNames, names } from '../lib/names'
-import {
-  databaseName,
-  emptyFilters,
-  groupRows,
-  isError,
-  matches,
-  mergeNewest,
-  toCsv,
-  userName,
-  type GroupKey,
-  type TraceRow,
-} from '../lib/trace'
+import { emptyFilters, groupRows, matches, mergeNewest, toCsv, type GroupKey, type TraceRow } from '../lib/trace'
+import { describeFilter, download, fileName, serverFilter, toLines, traces, type TraceStatus } from '../lib/traces'
 
 const MAX_ROWS = 5000
-const PAGE = 300
 
 const rows = ref<TraceRow[]>([])
+const events = ref<EventRow[]>([])
 const pending = ref<TraceRow[]>([]) // rows that arrived while paused, oldest first
 const paused = ref(false)
 const lapped = ref(false)
@@ -29,45 +22,17 @@ const loading = ref(true)
 const error = ref('')
 const filters = reactive(emptyFilters())
 const groupBy = ref<GroupKey>('none')
-const shown = ref(PAGE)
-const selected = ref<TraceRow | null>(null)
-const plan = ref<{ plan: string; format: string; reason: string; ts: string; exec_time_ms: number; has_actuals: boolean } | null>(null)
-const planState = ref<'idle' | 'loading' | 'missing'>('idle')
-const showColumns = ref(false)
-
-// Column choice survives reloads.
-function loadColumnIds(): string[] {
-  try {
-    const saved = JSON.parse(localStorage.getItem('trace.columns') ?? 'null')
-    if (Array.isArray(saved) && saved.every((s) => columns.some((c) => c.id === s))) return saved
-  } catch {
-    // fall through to the defaults
-  }
-  return defaultColumnIds()
-}
-const columnIds = ref<string[]>(loadColumnIds())
-watch(columnIds, (v) => {
-  try {
-    localStorage.setItem('trace.columns', JSON.stringify(v))
-  } catch {
-    // storage may be unavailable
-  }
-})
-const activeColumns = computed(() => columns.filter((c) => columnIds.value.includes(c.id)))
+const showExport = ref(false)
 
 const visible = computed(() => rows.value.filter((r) => matches(r, filters, names.value)))
 const groups = computed(() => (groupBy.value === 'none' ? [] : groupRows(visible.value, groupBy.value, names.value)))
-const page = computed(() => visible.value.slice(0, shown.value))
-
-watch([filters, groupBy], () => (shown.value = PAGE), { deep: true })
 
 let stop: (() => void) | null = null
 
 onMounted(async () => {
   loadNames()
   try {
-    const initial = await api.get<TraceRow[]>('/api/trace?limit=500')
-    rows.value = initial
+    rows.value = await api.get<TraceRow[]>('/api/trace?limit=500')
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'could not load the trace'
   } finally {
@@ -75,6 +40,7 @@ onMounted(async () => {
   }
   stop = subscribe((batch) => {
     if (batch.lapped) lapped.value = true
+    if (batch.events.length) events.value = events.value.concat(batch.events).slice(-1000)
     if (batch.trace.length === 0) return
     if (paused.value) {
       pending.value = pending.value.concat(batch.trace).slice(-MAX_ROWS)
@@ -92,57 +58,83 @@ function resume() {
   pending.value = []
 }
 
+const grid = ref<InstanceType<typeof TraceGrid> | null>(null)
 function clearView() {
   rows.value = []
   pending.value = []
-  selected.value = null
+  events.value = []
+  grid.value?.clearSelection()
   lapped.value = false
 }
 
-function resetFilters() {
-  Object.assign(filters, emptyFilters())
-}
-
-async function select(r: TraceRow) {
-  selected.value = r
-  plan.value = null
-  planState.value = 'idle'
-}
-
-async function loadPlan(r: TraceRow) {
-  planState.value = 'loading'
-  try {
-    const p = await api.get<typeof plan.value>(`/api/plan?queryid=${encodeURIComponent(String(r.queryid))}&plan_id=${encodeURIComponent(String(r.plan_id))}`)
-    plan.value = p
-    planState.value = p ? 'idle' : 'missing'
-  } catch {
-    planState.value = 'missing'
-  }
-}
-
-function prettyPlan(p: { plan: string; format: string }): string {
-  if (p.format === 'json') {
-    try {
-      return JSON.stringify(JSON.parse(p.plan), null, 2)
-    } catch {
-      return p.plan
-    }
-  }
-  return p.plan
-}
+const stamp = () => new Date().toISOString().replace(/[:.]/g, '-')
 
 function exportCsv() {
-  const csv = toCsv(visible.value, activeColumns.value, names.value)
-  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `pg_profiler_trace_${new Date().toISOString().replace(/[:.]/g, '-')}.csv`
-  a.click()
-  URL.revokeObjectURL(url)
+  showExport.value = false
+  download(toCsv(visible.value, activeColumns.value, names.value), `pg_profiler_trace_${stamp()}.csv`, 'text/csv;charset=utf-8')
 }
 
-const cmdTypes = ['select', 'insert', 'update', 'delete', 'merge', 'utility']
-const hasFilters = computed(() => JSON.stringify(filters) !== JSON.stringify(emptyFilters()))
+/** The rows shown, as a trace file that the saved traces page and the replay tool read. */
+function exportFile() {
+  showExport.value = false
+  const name = `live trace ${new Date().toLocaleString()}`
+  const text = toLines(
+    { trace: { name, filter: serverFilter(filters), server: location.host, source: 'client' }, statements: visible.value, events: events.value },
+    names.value,
+  )
+  download(text, fileName(`live_${stamp()}`), 'application/x-ndjson')
+}
+
+// ------------------------------------------------------- saving on the server (admin)
+
+const canAdmin = computed(() => session.me?.role === 'admin' && session.me.admin_enabled)
+const panel = ref<'none' | 'save' | 'record'>('none')
+const status = ref<TraceStatus | null>(null)
+const busy = ref(false)
+const form = reactive({ name: '', useFilters: true, minutes: 10, maxStatements: 100000 })
+const saved = ref<{ id: number; text: string } | null>(null)
+
+watch(panel, async (p) => {
+  if (p === 'none') return
+  form.name = `${p === 'save' ? 'trace' : 'recording'} ${new Date().toLocaleString()}`
+  saved.value = null
+  try {
+    status.value = (await traces.list()).status
+  } catch {
+    status.value = null
+  }
+})
+
+const filterText = computed(() => describeFilter(form.useFilters ? serverFilter(filters) : {}))
+const recordWarning = computed(() => {
+  const s = status.value
+  if (!s) return ''
+  if (!s.available) return 'Saved traces need version 0.6.0 of the extension (ALTER EXTENSION pg_profiler UPDATE).'
+  if (s.in_recovery) return 'This server is a standby and cannot record. Export the trace to a file instead.'
+  if (s.database !== s.archive_database)
+    return `Recordings are collected in the archive database “${s.archive_database}”, but the UI is connected to “${s.database}”: nothing would be collected.`
+  if (!s.archiver_running) return 'The archiver is not running, so the recording would not be collected.'
+  return ''
+})
+
+async function submit() {
+  busy.value = true
+  error.value = ''
+  const f = form.useFilters ? serverFilter(filters) : {}
+  try {
+    if (panel.value === 'save') {
+      const r = await traces.save(form.name, f)
+      saved.value = { id: r.id, text: 'The buffer was saved.' }
+    } else {
+      const r = await traces.start(form.name, f, form.maxStatements > 0 ? form.maxStatements : null, form.minutes > 0 ? form.minutes * 60 : null)
+      saved.value = { id: r.id, text: 'Recording started. The server keeps recording when you leave this page.' }
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'failed'
+  } finally {
+    busy.value = false
+  }
+}
 </script>
 
 <template>
@@ -151,16 +143,14 @@ const hasFilters = computed(() => JSON.stringify(filters) !== JSON.stringify(emp
       <button v-if="!paused" @click="paused = true" title="Stop adding new rows (they are kept)">⏸ Pause</button>
       <button v-else class="primary" @click="resume">▶ Resume<span v-if="pending.length"> ({{ pending.length }} new)</span></button>
       <button @click="clearView" title="Empty this view (the server's buffer is not touched)">Clear view</button>
-      <button @click="exportCsv" :disabled="!visible.length">Export CSV</button>
       <div class="dropdown">
-        <button @click="showColumns = !showColumns" :aria-expanded="showColumns">Columns ▾</button>
-        <div v-if="showColumns" class="menu card" @mouseleave="showColumns = false">
-          <label v-for="c in columns" :key="c.id" class="check">
-            <input type="checkbox" :value="c.id" v-model="columnIds" /> {{ c.label }}
-          </label>
-          <button class="link" @click="columnIds = defaultColumnIds()">Defaults</button>
+        <button @click="showExport = !showExport" :disabled="!visible.length" :aria-expanded="showExport">Export ▾</button>
+        <div v-if="showExport" class="menu card" @mouseleave="showExport = false">
+          <button class="link" @click="exportCsv">CSV (the columns shown)</button>
+          <button class="link" @click="exportFile">Trace file (for Saved Traces and replay)</button>
         </div>
       </div>
+      <ColumnPicker />
       <label class="inline">
         Group by
         <select v-model="groupBy">
@@ -171,24 +161,41 @@ const hasFilters = computed(() => JSON.stringify(filters) !== JSON.stringify(emp
           <option value="pid">Session (backend)</option>
         </select>
       </label>
+      <template v-if="canAdmin">
+        <button @click="panel = panel === 'save' ? 'none' : 'save'" :aria-expanded="panel === 'save'" title="Copy what the server's buffer holds into a saved trace">Save buffer…</button>
+        <button @click="panel = panel === 'record' ? 'none' : 'record'" :aria-expanded="panel === 'record'" title="Let the server record into a saved trace">● Record…</button>
+      </template>
       <div class="spacer"></div>
       <span class="muted">{{ visible.length }} of {{ rows.length }} rows<span v-if="paused"> · paused</span></span>
     </div>
 
-    <div class="filters">
-      <input v-model="filters.text" type="search" placeholder="Find in statements and parameters…" aria-label="Find" />
-      <input v-model="filters.app" placeholder="Application" aria-label="Application filter" />
-      <input v-model="filters.user" placeholder="User" aria-label="User filter" />
-      <input v-model="filters.database" placeholder="Database" aria-label="Database filter" />
-      <select v-model="filters.cmd" aria-label="Type filter">
-        <option value="">Any type</option>
-        <option v-for="c in cmdTypes" :key="c" :value="c">{{ c }}</option>
-      </select>
-      <label class="inline">≥ <input v-model.number="filters.minMs" type="number" min="0" step="1" class="narrow" aria-label="Minimum duration in ms" /> ms</label>
-      <label class="check"><input v-model="filters.errorsOnly" type="checkbox" /> errors only</label>
-      <label class="check"><input v-model="filters.topLevelOnly" type="checkbox" /> top level only</label>
-      <button v-if="hasFilters" class="link" @click="resetFilters">Reset filters</button>
-    </div>
+    <form v-if="panel !== 'none'" class="card save-form" @submit.prevent="submit">
+      <h3>{{ panel === 'save' ? 'Save the server’s buffer as a trace' : 'Record a trace on the server' }}</h3>
+      <p class="muted" v-if="panel === 'save'">
+        Copies every statement and event the server’s buffer still holds (not only the rows shown here) into a saved trace.
+      </p>
+      <p class="muted" v-else>
+        The server copies new statements and events into the trace every second until it is stopped, the time is up or it is full.
+      </p>
+      <div class="filters">
+        <label class="inline">Name <input v-model="form.name" required maxlength="200" class="wide" /></label>
+        <label class="check"><input type="checkbox" v-model="form.useFilters" /> only what the filters show: {{ filterText }}</label>
+        <template v-if="panel === 'record'">
+          <label class="inline">for <input v-model.number="form.minutes" type="number" min="0" class="narrow" /> minutes</label>
+          <label class="inline">at most <input v-model.number="form.maxStatements" type="number" min="0" step="1000" /> statements</label>
+        </template>
+      </div>
+      <p v-if="panel === 'record' && recordWarning" class="notice">{{ recordWarning }}</p>
+      <p v-if="saved" class="notice" role="status">
+        {{ saved.text }} <RouterLink :to="`/traces/${saved.id}`">Open the trace →</RouterLink>
+      </p>
+      <p class="buttons">
+        <button class="primary" :disabled="busy || !form.name.trim()">{{ panel === 'save' ? 'Save' : 'Start recording' }}</button>
+        <button type="button" @click="panel = 'none'">Close</button>
+      </p>
+    </form>
+
+    <TraceFilters :filters="filters" />
 
     <p v-if="lapped" class="notice">
       Some rows were overwritten before they could be read (the server's buffer wrapped). Raise
@@ -198,100 +205,15 @@ const hasFilters = computed(() => JSON.stringify(filters) !== JSON.stringify(emp
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="loading" class="muted">Loading…</p>
 
-    <div class="split" :class="{ open: selected }">
-      <div class="grid-wrap">
-        <!-- grouped -->
-        <table v-if="groupBy !== 'none'" class="grid">
-          <thead>
-            <tr>
-              <th>{{ groupBy === 'queryid' ? 'Statement' : groupBy === 'pid' ? 'Session' : groupBy === 'user' ? 'User' : 'Application' }}</th>
-              <th class="r">Executions</th>
-              <th class="r">Total (ms)</th>
-              <th class="r">Average (ms)</th>
-              <th class="r">Max (ms)</th>
-              <th class="r">Rows</th>
-              <th class="r">Errors</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="g in groups.slice(0, shown)" :key="g.key">
-              <td class="stmt" :title="g.label">{{ g.label }}</td>
-              <td class="r">{{ g.count }}</td>
-              <td class="r">{{ formatMs(g.total_ms) }}</td>
-              <td class="r">{{ formatMs(g.avg_ms) }}</td>
-              <td class="r">{{ formatMs(g.max_ms) }}</td>
-              <td class="r">{{ g.rows }}</td>
-              <td class="r" :class="{ bad: g.errors }">{{ g.errors || '' }}</td>
-            </tr>
-          </tbody>
-        </table>
-
-        <!-- every execution -->
-        <table v-else class="grid">
-          <thead>
-            <tr>
-              <th v-for="c in activeColumns" :key="c.id" :class="{ r: c.right }">{{ c.label }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="r in page"
-              :key="r.seq"
-              :class="{ err: isError(r), sel: selected?.seq === r.seq }"
-              tabindex="0"
-              @click="select(r)"
-              @keydown.enter="select(r)"
-            >
-              <td v-for="c in activeColumns" :key="c.id" :class="[{ r: c.right }, c.id === 'query' ? 'stmt' : '']">
-                {{ c.cell(r, names) }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-if="!loading && !visible.length" class="muted pad">
-          {{ rows.length ? 'No rows match the filters.' : 'Nothing recorded yet. Run some statements.' }}
-        </p>
-        <button v-if="(groupBy === 'none' ? visible.length : groups.length) > shown" class="more" @click="shown += PAGE">
-          Show {{ PAGE }} more
-        </button>
-      </div>
-
-      <aside v-if="selected" class="detail card" aria-label="Execution details">
-        <header>
-          <h2>Execution {{ selected.seq }}</h2>
-          <button class="link" @click="selected = null" aria-label="Close details">✕</button>
-        </header>
-        <dl>
-          <dt>Started</dt><dd>{{ formatDateTime(selected.start_time) }}</dd>
-          <dt>User / database</dt><dd>{{ userName(selected, names) }} @ {{ databaseName(selected, names) }}</dd>
-          <dt>Application</dt><dd>{{ selected.application_name || '–' }} <small v-if="selected.client_addr">from {{ selected.client_addr }}</small></dd>
-          <dt>Session</dt><dd>pid {{ selected.pid }}<span v-if="selected.xid"> · xid {{ selected.xid }}</span> · level {{ selected.nesting }}</dd>
-          <dt>Duration</dt><dd>{{ formatMs(selected.exec_time_ms) }} ms <small>(planning {{ formatMs(selected.plan_time_ms) }} ms, CPU {{ formatMs(selected.cpu_user_ms + selected.cpu_sys_ms) }} ms)</small></dd>
-          <dt>Rows</dt><dd>{{ selected.rows }}</dd>
-          <dt>Buffers</dt><dd>{{ selected.shared_blks_hit }} hit · {{ selected.shared_blks_read }} read · {{ selected.shared_blks_dirtied }} dirtied · {{ selected.shared_blks_written }} written<span v-if="selected.temp_blks_written"> · temp {{ selected.temp_blks_read }}/{{ selected.temp_blks_written }}</span></dd>
-          <dt>WAL</dt><dd>{{ selected.wal_records }} records · {{ formatBytes(selected.wal_bytes) }}</dd>
-          <dt>Query ID</dt><dd>{{ selected.queryid }}</dd>
-          <dt>Plan ID</dt><dd>{{ selected.plan_id }}</dd>
-          <template v-if="isError(selected)"><dt>Error</dt><dd class="bad">SQLSTATE {{ selected.sqlstate }}</dd></template>
-        </dl>
-        <h3>Statement</h3>
-        <pre class="sql">{{ selected.query }}</pre>
-        <template v-if="selected.params">
-          <h3>Parameters</h3>
-          <pre class="sql">{{ selected.params }}</pre>
-        </template>
-        <p v-if="String(selected.queryid) !== '0'">
-          <RouterLink :to="`/store/query/${selected.dbid}/${selected.queryid}`">Open in Query Store (history, plans, trend) →</RouterLink>
-        </p>
-        <h3>Plan</h3>
-        <button v-if="!plan && planState !== 'loading'" @click="loadPlan(selected)" :disabled="String(selected.plan_id) === '0'">Load plan</button>
-        <p v-if="planState === 'loading'" class="muted">Loading…</p>
-        <p v-if="planState === 'missing'" class="muted">No stored plan for this statement. Plans are kept in a small buffer and may have been overwritten.</p>
-        <template v-if="plan">
-          <p class="muted">{{ plan.reason }} · {{ formatDateTime(plan.ts) }}<span v-if="plan.has_actuals"> · with actual rows</span></p>
-          <pre class="sql">{{ prettyPlan(plan) }}</pre>
-        </template>
-      </aside>
-    </div>
+    <TraceGrid
+      ref="grid"
+      :rows="visible"
+      :groups="groups"
+      :group-by="groupBy"
+      :columns="activeColumns"
+      :names="names"
+      :loading="loading"
+      :empty-text="rows.length ? 'No rows match the filters.' : 'Nothing recorded yet. Run some statements.'"
+    />
   </section>
 </template>

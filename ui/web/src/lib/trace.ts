@@ -35,6 +35,9 @@ export interface TraceRow {
   sqlstate: string | null
   query: string | null
   params: string | null
+  /** Saved traces carry the names as they were when the rows were saved (OIDs differ between servers). */
+  username?: string | null
+  datname?: string | null
 }
 
 /** Role and database names by OID (as strings, which is how OIDs arrive). */
@@ -71,11 +74,11 @@ const has = (hay: string | null | undefined, needle: string): boolean =>
   needle === '' || (hay ?? '').toLowerCase().includes(needle.toLowerCase())
 
 export function userName(r: TraceRow, names: Names): string {
-  return names.roles.get(String(r.userid)) ?? String(r.userid)
+  return r.username ?? names.roles.get(String(r.userid)) ?? String(r.userid)
 }
 
 export function databaseName(r: TraceRow, names: Names): string {
-  return names.databases.get(String(r.dbid)) ?? String(r.dbid)
+  return r.datname ?? names.databases.get(String(r.dbid)) ?? String(r.dbid)
 }
 
 /** Does a row pass all filters? Text search looks at the statement, parameters and application. */

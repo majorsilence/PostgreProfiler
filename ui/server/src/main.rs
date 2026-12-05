@@ -10,6 +10,7 @@ mod db;
 mod error;
 mod qs;
 mod stream;
+mod traces;
 
 use std::sync::Arc;
 

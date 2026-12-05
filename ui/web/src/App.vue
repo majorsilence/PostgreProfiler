@@ -36,6 +36,7 @@ const feedLabel: Record<string, string> = {
       <RouterLink to="/trace">Live Trace</RouterLink>
       <RouterLink to="/running">Running Now</RouterLink>
       <RouterLink to="/events">Events</RouterLink>
+      <RouterLink to="/traces">Saved Traces</RouterLink>
       <span class="nav-sep" aria-hidden="true"></span>
       <RouterLink to="/store/overview">Overview</RouterLink>
       <RouterLink to="/store/regressed">Regressed</RouterLink>

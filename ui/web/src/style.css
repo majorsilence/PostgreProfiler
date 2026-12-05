@@ -243,3 +243,15 @@ table.grid td.wrap { white-space: normal; min-width: 14rem; }
 .hint-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .hint-form input { flex: 1; min-width: 18rem; font-family: var(--mono); }
 table.grid td.stmt.narrow { max-width: 22rem; }
+
+/* saved traces */
+.save-form { margin-bottom: 0.8rem; }
+.save-form h3 { margin-top: 0; }
+input.wide { min-width: 20rem; }
+.menu button.link { text-align: left; }
+a.button {
+  display: inline-block; text-decoration: none; color: inherit; font: inherit; font-size: 0.85em;
+  border: 1px solid var(--line); border-radius: 6px; padding: 0.15rem 0.5rem; background: var(--panel);
+}
+a.button:hover { border-color: var(--accent); }
+.toolbar a.button { font-size: inherit; padding: 0.35rem 0.7rem; }
