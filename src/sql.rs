@@ -309,6 +309,29 @@ fn pg_profiler_since_rows(
     TableIterator::new(rows.into_iter().map(move |r| stmt_row(&vis, r)))
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The OpenTelemetry identity of the newest `lim` recorded executions, newest first: the trace
+/// (shared by a top-level statement and everything it ran), the statement's own span and its
+/// parent span (null for a top-level statement), as lower-case hex. Join with `pg_profiler()` on
+/// `seq`. This is what the OTLP exporter sends.
+#[pg_extern(name = "pg_profiler_spans")]
+fn pg_profiler_spans_rows(
+    lim: default!(i32, 1000),
+) -> TableIterator<
+    'static,
+    (name!(seq, i64), name!(trace_id, String), name!(span_id, String), name!(parent_span_id, Option<String>)),
+> {
+    ring::ensure_ready();
+    let rows = ring::stmt_ring().newest(lim.max(0) as usize);
+    TableIterator::new(rows.into_iter().map(|(r, _)| {
+        let parent = if r.parent_span_id == [0u8; 8] { None } else { Some(hex(&r.parent_span_id)) };
+        (r.seq as i64, hex(&r.trace_id), hex(&r.span_id), parent)
+    }))
+}
+
 #[allow(clippy::type_complexity)]
 type EventRow = (
     i64,

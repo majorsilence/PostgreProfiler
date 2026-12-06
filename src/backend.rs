@@ -2,7 +2,7 @@
 //! cells are enough; nothing here is shared with other backends.
 
 use crate::gucs::{self, TrackLevel};
-use crate::record::{copy_into, TraceRecord, APP_NAME_LEN, CLIENT_ADDR_LEN};
+use crate::record::{copy_into, SpanIds, TraceRecord, APP_NAME_LEN, CLIENT_ADDR_LEN};
 use pgrx::pg_sys;
 use std::cell::{Cell, RefCell};
 
@@ -27,6 +27,8 @@ pub struct StartInfo {
     pub cpu_sys_us: i64,
     /// Session/transaction context captured when the statement started.
     pub ctx: Ctx,
+    /// Identity of the statement in its trace.
+    pub span: SpanIds,
 }
 
 /// Session and transaction context of a statement, captured at its start
@@ -106,6 +108,50 @@ thread_local! {
     /// (address of the last PlannedStmt we timed, planning time in us)
     static PLAN_STASH: Cell<(usize, f64)> = const { Cell::new((0, 0.0)) };
     static STARTS: RefCell<Vec<StartInfo>> = const { RefCell::new(Vec::new()) };
+    /// The statements that are running (tracked ones, executor and utility), innermost last,
+    /// with the sub-transaction they started in.
+    static SPANS: RefCell<Vec<(SpanIds, pg_sys::SubTransactionId)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn random_u64() -> u64 {
+    unsafe { pg_sys::pg_prng_uint64(&raw mut pg_sys::pg_global_prng_state) }
+}
+
+/// A random, non-zero id of `N` bytes (all-zero ids are invalid in OpenTelemetry).
+fn random_id<const N: usize>() -> [u8; N] {
+    let mut out = [0u8; N];
+    for chunk in out.chunks_mut(8) {
+        chunk.copy_from_slice(&random_u64().to_le_bytes()[..chunk.len()]);
+    }
+    if out.iter().all(|&b| b == 0) {
+        out[0] = 1;
+    }
+    out
+}
+
+/// A statement is starting: give it an identity. The outermost statement starts a trace, one
+/// that runs inside another statement joins that trace and has it as its parent.
+pub fn span_begin() -> SpanIds {
+    let ids = SPANS.with(|s| {
+        let mut v = s.borrow_mut();
+        let ids = match v.last() {
+            Some((p, _)) => SpanIds { trace_id: p.trace_id, span_id: random_id(), parent_span_id: p.span_id },
+            None => SpanIds { trace_id: random_id(), span_id: random_id(), parent_span_id: [0; 8] },
+        };
+        v.push((ids, unsafe { pg_sys::GetCurrentSubTransactionId() }));
+        ids
+    });
+    ids
+}
+
+/// The statement with this span id has finished (or failed).
+pub fn span_end(span_id: [u8; 8]) {
+    SPANS.with(|s| {
+        let mut v = s.borrow_mut();
+        if let Some(pos) = v.iter().rposition(|(i, _)| i.span_id == span_id) {
+            v.remove(pos);
+        }
+    });
 }
 
 pub fn nesting() -> i32 {
@@ -124,6 +170,7 @@ pub fn leave() {
 pub fn reset_all() {
     NESTING.with(|n| n.set(0));
     STARTS.with(|s| s.borrow_mut().clear());
+    SPANS.with(|s| s.borrow_mut().clear());
     PLAN_STASH.with(|p| p.set((0, 0.0)));
 }
 
@@ -149,6 +196,7 @@ pub fn take_plan_time(stmt: *mut pg_sys::PlannedStmt) -> f64 {
 /// A subtransaction aborted: forget statements that started inside it.
 pub fn abort_subxact(my_subid: pg_sys::SubTransactionId) {
     STARTS.with(|s| s.borrow_mut().retain(|i| i.subid < my_subid));
+    SPANS.with(|s| s.borrow_mut().retain(|(_, sub)| *sub < my_subid));
 }
 
 /// Decide whether the top-level statement that is starting is sampled.
@@ -193,7 +241,9 @@ pub fn take_start(qd: usize) -> Option<StartInfo> {
     STARTS.with(|s| {
         let mut v = s.borrow_mut();
         let pos = v.iter().rposition(|i| i.qd == qd)?;
-        Some(v.remove(pos))
+        let info = v.remove(pos);
+        span_end(info.span.span_id);
+        Some(info)
     })
 }
 

@@ -143,7 +143,9 @@ unsafe extern "C-unwind" fn process_utility(
             cpu_user_us,
             cpu_sys_us,
             ctx: backend::capture_ctx(),
+            span: backend::span_begin(),
         };
+        let span_id = info.span.span_id;
         let buf0 = pg_sys::pgBufferUsage;
         let wal0 = pg_sys::pgWalUsage;
 
@@ -158,7 +160,10 @@ unsafe extern "C-unwind" fn process_utility(
             record(&info, &saved, qs_addr as *const c_char, None, Some(&e), &buf0, &wal0, &ptext_err);
             e.rethrow()
         })
-        .finally(backend::leave)
+        .finally(move || {
+            backend::leave();
+            backend::span_end(span_id);
+        })
         .execute();
 
         let rows = if qc.is_null() { 0 } else { (*qc).nprocessed };
@@ -196,6 +201,7 @@ fn record(
         rec.cmd_type = cmd::UTILITY;
         rec.exec_time_us = (pg_sys::GetCurrentTimestamp() - info.start_ts) as f64;
         rec.rows = rows.unwrap_or(0);
+        rec.set_span(&info.span);
         set_cpu(&mut rec, info);
 
         let mut buf: pg_sys::BufferUsage = std::mem::zeroed();

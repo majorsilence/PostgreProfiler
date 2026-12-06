@@ -105,6 +105,27 @@ pub struct TraceRecord {
     pub params_len: u32,
     pub application_name: [u8; APP_NAME_LEN],
     pub client_addr: [u8; CLIENT_ADDR_LEN],
+    /// OpenTelemetry identity of the statement: the trace is shared by a top-level statement and
+    /// everything it runs, the parent is the statement that ran this one (all zero at top level).
+    pub trace_id: [u8; 16],
+    pub span_id: [u8; 8],
+    pub parent_span_id: [u8; 8],
+}
+
+/// The identity of one statement in a trace (see `backend::span_begin`).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpanIds {
+    pub trace_id: [u8; 16],
+    pub span_id: [u8; 8],
+    pub parent_span_id: [u8; 8],
+}
+
+impl TraceRecord {
+    pub fn set_span(&mut self, s: &SpanIds) {
+        self.trace_id = s.trace_id;
+        self.span_id = s.span_id;
+        self.parent_span_id = s.parent_span_id;
+    }
 }
 
 impl Default for TraceRecord {
@@ -244,7 +265,7 @@ mod tests {
     /// when they change.
     #[test]
     fn record_sizes() {
-        assert_eq!(std::mem::size_of::<TraceRecord>(), 336);
+        assert_eq!(std::mem::size_of::<TraceRecord>(), 368);
         assert_eq!(std::mem::size_of::<EventRecord>(), 160);
         assert_eq!(std::mem::size_of::<PlanRecord>(), 88);
     }

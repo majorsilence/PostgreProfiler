@@ -121,6 +121,7 @@ unsafe extern "C-unwind" fn executor_start(qd: *mut pg_sys::QueryDesc, eflags: c
             cpu_user_us,
             cpu_sys_us,
             ctx: backend::capture_ctx(),
+            span: backend::span_begin(),
         });
     }
 }
@@ -216,6 +217,7 @@ fn record_error(qd: *mut pg_sys::QueryDesc, e: &CaughtError) {
         rec.plan_time_us = info.plan_us;
         rec.is_error = true;
         rec.sqlstate = error_sqlstate(e);
+        rec.set_span(&info.span);
         set_cpu(&mut rec, &info);
         let text = statement_text((*qd).sourceText, plan.stmt_location, plan.stmt_len);
         super::aggregate(&rec, text);
@@ -295,6 +297,7 @@ unsafe fn record_finished(qd: *mut pg_sys::QueryDesc, info: &StartInfo) {
         rec.exec_time_us = exec_us;
         rec.plan_time_us = info.plan_us;
         rec.rows = (*(*qd).estate).es_total_processed;
+        rec.set_span(&info.span);
         set_cpu(&mut rec, info);
         fill_usage(&mut rec, &tt.bufusage, &tt.walusage);
         let text = statement_text((*qd).sourceText, plan.stmt_location, plan.stmt_len);

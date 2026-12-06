@@ -637,7 +637,7 @@ primary (see [Web UI](#web-ui)).
 | `pg_profiler.max_archive_size_mb` | `1024` | reload | Size cap for the history; the oldest day is dropped first (`0` = no cap) |
 | `pg_profiler.max_plans_per_query` | `20` | reload | Plans kept per query in the history (`0` = no cap) |
 
-Memory: everything is allocated once at server start. A statement slot is 336
+Memory: everything is allocated once at server start. A statement slot is 368
 bytes + `max_query_len` + `max_param_len`; an event slot is 160 bytes +
 `event_detail_len`; a plan slot is 88 bytes + `max_plan_len` + `max_query_len`;
 the running view costs `max_connections` × (about 70 bytes + `running_query_len`);
