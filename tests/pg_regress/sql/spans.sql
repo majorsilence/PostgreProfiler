@@ -6,6 +6,8 @@ $$ BEGIN RETURN (SELECT 7 AS regress_span_inner); END $$;
 SELECT regress_span_fn() AS regress_span_outer;
 SELECT 1 AS regress_span_other;
 DO $$ BEGIN PERFORM 5 AS regress_span_in_do; END $$;
+-- fails while it is planned (1 / 0 is folded then): it still gets ids
+SELECT 1 / 0 AS regress_span_error;
 
 CREATE VIEW regress_spans AS
 SELECT p.seq, p.nesting, p.query, s.trace_id, s.span_id, s.parent_span_id

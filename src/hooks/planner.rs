@@ -193,6 +193,7 @@ fn record_plan_error(
         rec.cpu_sys_us = (sys - cpu_sys0).max(0);
         rec.is_error = true;
         rec.sqlstate = error_sqlstate(e);
+        rec.set_span(&backend::leaf_span());
         let text = statement_text(query_string, q.stmt_location, q.stmt_len);
         super::emit(&rec, text, &[]);
     }

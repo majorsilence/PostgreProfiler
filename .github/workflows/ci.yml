@@ -55,12 +55,17 @@ jobs:
         run: bash scripts/e2e-ui.sh
       - name: Replay end-to-end
         run: bash scripts/e2e-replay.sh
+      # the same stack with the OTLP exporter switched on and a collector
+      - name: OTLP export end-to-end
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.otel.yml up -d
+          bash scripts/e2e-otel.sh
       - name: Logs
         if: failure()
-        run: docker compose -f docker-compose.yml -f docker-compose.demo.yml logs
+        run: docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.otel.yml logs --tail 300
       - name: Stop
         if: always()
-        run: docker compose -f docker-compose.yml -f docker-compose.demo.yml down -v
+        run: docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.otel.yml down -v
 
   image:
     name: Runtime image PG${{ matrix.pg }}

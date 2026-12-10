@@ -3,7 +3,7 @@
 //! seen, all carved out of one `ShmemInitStruct("pg_profiler")` area.
 //!
 //! ```text
-//! [ statement ring ][ event ring ][ plan ring ][ running slots ][ rules block ][ hints block ][ forced plans ][ seen plans ][ stats ]
+//! [ statement ring ][ event ring ][ plan ring ][ running slots ][ rules block ][ hints block ][ forced plans ][ seen plans ][ stats ][ exporter state ]
 //! ring = RingHeader (64 bytes) + capacity slots
 //! slot = record + payload_cap bytes of inline payload (query text, params, ...)
 //! ```
@@ -76,6 +76,7 @@ struct Shared {
     forces: *mut u8,
     seen: *mut AtomicU64,
     stats: *mut u8,
+    export: *mut u8,
     locks: *mut pg_sys::LWLockPadded,
 }
 
@@ -89,6 +90,7 @@ static mut SHARED: Shared = Shared {
     forces: ptr::null_mut(),
     seen: ptr::null_mut(),
     stats: ptr::null_mut(),
+    export: ptr::null_mut(),
     locks: ptr::null_mut(),
 };
 
@@ -117,6 +119,7 @@ struct Layout {
     forces_off: usize,
     seen_off: usize,
     stats_off: usize,
+    export_off: usize,
     total: usize,
 }
 
@@ -142,7 +145,8 @@ impl Layout {
         let forces_off = align8(hints_off + hints::BLOCK_SIZE);
         let seen_off = align8(forces_off + force::BLOCK_SIZE);
         let stats_off = align8(seen_off + SEEN_SLOTS * 8);
-        let total = stats_off + crate::stats::region_size();
+        let export_off = align8(stats_off + crate::stats::region_size());
+        let total = export_off + crate::exporter::REGION_SIZE;
         Layout {
             stmt_cap,
             stmt_payload,
@@ -159,6 +163,7 @@ impl Layout {
             forces_off,
             seen_off,
             stats_off,
+            export_off,
             total,
         }
     }
@@ -231,6 +236,7 @@ unsafe extern "C-unwind" fn shmem_startup() {
             rules::init(base.add(l.rules_off));
             hints::init(base.add(l.hints_off));
             force::init(base.add(l.forces_off));
+            crate::exporter::init(base.add(l.export_off));
         }
         SHARED = Shared {
             stmt: base.add(l.stmt_off) as *mut RingHeader,
@@ -242,6 +248,7 @@ unsafe extern "C-unwind" fn shmem_startup() {
             forces: base.add(l.forces_off),
             seen: base.add(l.seen_off) as *mut AtomicU64,
             stats: base.add(l.stats_off),
+            export: base.add(l.export_off),
             locks: pg_sys::GetNamedLWLockTranche(SHMEM_NAME.as_ptr()),
         };
 
@@ -279,6 +286,10 @@ pub fn forces_region() -> *mut u8 {
 
 pub fn stats_region() -> *mut u8 {
     shared().stats
+}
+
+pub fn export_region() -> *mut u8 {
+    shared().export
 }
 
 pub fn stats_lock() -> LockRef {

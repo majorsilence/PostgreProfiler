@@ -7,6 +7,20 @@ interface Health {
   extension: { extension_version: string; api_version: number; server_version: string; connected_as: string; in_recovery: boolean } | null
   buffers: Record<string, number> | null
   statistics: Record<string, number | string | null> | null
+  /** The OTLP exporter (0.7.0 or later). */
+  export: {
+    enabled: boolean
+    running: boolean
+    endpoint: string | null
+    exported: number
+    dropped: number
+    errors: number
+    batches: number
+    pending: number
+    last_success: string | null
+    last_error: string | null
+    last_error_message: string | null
+  } | null
 }
 interface Setting { name: string; setting: string; unit: string | null; context: string; short_desc: string }
 interface Rule {
@@ -124,6 +138,22 @@ const describeRule = (r: Rule) =>
             · since {{ formatDateTime(String(health.statistics.current_interval ?? '')) }}</small>
           <br /><small :class="Number(health.statistics.lost_intervals) || Number(health.statistics.dropped_entries) ? 'bad' : 'muted'">
             {{ health.statistics.lost_intervals }} intervals lost · {{ health.statistics.dropped_entries }} entries dropped · {{ health.statistics.unarchived_intervals }} waiting for the archiver</small>
+        </p>
+      </div>
+      <div class="card stat" v-if="health.export">
+        <h3>OTLP export</h3>
+        <p v-if="!health.export.enabled" class="muted">
+          Off. Set <code>pg_profiler.otlp_enabled</code> (needs a restart) to send statements to a collector as spans.
+        </p>
+        <p v-else>
+          <b :class="health.export.running ? 'good' : 'bad'">{{ health.export.running ? 'running' : 'not running' }}</b>
+          → {{ health.export.endpoint }}
+          <br /><small class="muted">{{ health.export.exported }} statements sent in {{ health.export.batches }} requests · {{ health.export.pending }} waiting</small>
+          <br /><small :class="health.export.dropped || health.export.errors ? 'bad' : 'muted'">
+            {{ health.export.dropped }} dropped · {{ health.export.errors }} failed requests</small>
+          <template v-if="health.export.last_error">
+            <br /><small class="muted">last error {{ formatDateTime(health.export.last_error) }}: {{ health.export.last_error_message }}</small>
+          </template>
         </p>
       </div>
     </div>

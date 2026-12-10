@@ -21,6 +21,9 @@ SELECT 1 AS regress_span_other;
 (1 row)
 
 DO $$ BEGIN PERFORM 5 AS regress_span_in_do; END $$;
+-- fails while it is planned (1 / 0 is folded then): it still gets ids
+SELECT 1 / 0 AS regress_span_error;
+ERROR:  division by zero
 CREATE VIEW regress_spans AS
 SELECT p.seq, p.nesting, p.query, s.trace_id, s.span_id, s.parent_span_id
   FROM pg_profiler() p JOIN pg_profiler_spans() s USING (seq)
@@ -31,7 +34,7 @@ SELECT count(*) AS statements, bool_and(length(trace_id) = 32 AND length(span_id
   FROM regress_spans;
  statements | id_lengths | non_zero 
 ------------+------------+----------
-          5 | t          | t
+          6 | t          | t
 (1 row)
 
 -- the function's statements: the inner one joins the outer one's trace and has it as its parent

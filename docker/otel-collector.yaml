@@ -1,0 +1,18 @@
+# Demo OpenTelemetry collector: receives OTLP/HTTP from pg_profiler and prints every span
+# (docker compose logs otel-collector). Demo only.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+exporters:
+  debug:
+    verbosity: detailed
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug]
+  telemetry:
+    metrics:
+      level: none

@@ -5,11 +5,13 @@ mod backend;
 mod correct;
 mod corrector;
 mod events;
+mod exporter;
 mod force;
 mod gucs;
 mod hints;
 mod plan;
 mod hooks;
+mod otlp;
 mod record;
 mod rules;
 mod running;
@@ -37,6 +39,7 @@ pub extern "C-unwind" fn _PG_init() {
     hooks::install();
     archiver::register();
     sampler::register();
+    exporter::register();
 }
 
 #[cfg(any(test, feature = "pg_test"))]

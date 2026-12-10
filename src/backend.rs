@@ -144,6 +144,14 @@ pub fn span_begin() -> SpanIds {
     ids
 }
 
+/// The identity of a statement that ends where it starts (one that failed while it was being
+/// planned): a child of whatever runs, nothing of its own on the stack.
+pub fn leaf_span() -> SpanIds {
+    let s = span_begin();
+    span_end(s.span_id);
+    s
+}
+
 /// The statement with this span id has finished (or failed).
 pub fn span_end(span_id: [u8; 8]) {
     SPANS.with(|s| {

@@ -18,3 +18,24 @@ STRICT
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'pg_profiler_spans_rows_wrapper';
 /* </end connected objects> */
+
+/* <begin connected objects> */
+-- src/exporter.rs
+-- pg_profiler::exporter::pg_profiler_export_info
+CREATE  FUNCTION "pg_profiler_export_info"() RETURNS TABLE (
+	"enabled" bool,  /* bool */
+	"running" bool,  /* bool */
+	"endpoint" TEXT,  /* core::option::Option<alloc::string::String> */
+	"exported" bigint,  /* i64 */
+	"dropped" bigint,  /* i64 */
+	"errors" bigint,  /* i64 */
+	"batches" bigint,  /* i64 */
+	"pending" bigint,  /* i64 */
+	"last_success" timestamp with time zone,  /* core::option::Option<pgrx::datum::datetime_support::TimestampWithTimeZone> */
+	"last_error" timestamp with time zone,  /* core::option::Option<pgrx::datum::datetime_support::TimestampWithTimeZone> */
+	"last_error_message" TEXT  /* core::option::Option<alloc::string::String> */
+)
+STRICT 
+LANGUAGE c /* Rust */
+AS 'MODULE_PATHNAME', 'pg_profiler_export_info_rows_wrapper';
+/* </end connected objects> */

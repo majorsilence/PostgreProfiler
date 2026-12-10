@@ -226,7 +226,9 @@ async fn health(State(s): State<Shared>) -> Result<Json<Value>, ApiError> {
     let info = db::one(&s.reader, "SELECT * FROM pg_profiler_info()", &[]).await?;
     // Only exists from version 0.2.0 on.
     let stats = db::one(&s.reader, "SELECT * FROM pg_profiler_stats_info()", &[]).await.unwrap_or(Value::Null);
-    Ok(Json(json!({ "extension": ext, "buffers": info, "statistics": stats })))
+    // Only exists from version 0.7.0 on.
+    let export = db::one(&s.reader, "SELECT * FROM pg_profiler_export_info()", &[]).await.unwrap_or(Value::Null);
+    Ok(Json(json!({ "extension": ext, "buffers": info, "statistics": stats, "export": export })))
 }
 
 async fn trace(State(s): State<Shared>, Query(q): Query<Limit>) -> Result<Json<Value>, ApiError> {

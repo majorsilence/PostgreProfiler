@@ -95,6 +95,17 @@ pub static CORRECTION_COOLDOWN: GucSetting<i32> = GucSetting::<i32>::new(21_600)
 pub static CORRECTION_MAX_FORCED: GucSetting<i32> = GucSetting::<i32>::new(20);
 pub static ARCHIVE: GucSetting<bool> = GucSetting::<bool>::new(true);
 /// Unset means "postgres".
+/// A string setting.
+pub type StringGuc = GucSetting<Option<std::ffi::CString>>;
+
+pub static OTLP_ENABLED: GucSetting<bool> = GucSetting::<bool>::new(false);
+pub static OTLP_ENDPOINT: StringGuc = GucSetting::<Option<std::ffi::CString>>::new(Some(c"http://localhost:4318"));
+pub static OTLP_HEADERS: StringGuc = GucSetting::<Option<std::ffi::CString>>::new(None);
+pub static OTLP_SERVICE_NAME: StringGuc = GucSetting::<Option<std::ffi::CString>>::new(Some(c"postgresql"));
+pub static OTLP_INCLUDE_QUERY_TEXT: GucSetting<bool> = GucSetting::<bool>::new(true);
+pub static OTLP_EXPORT_INTERVAL_MS: GucSetting<i32> = GucSetting::<i32>::new(1000);
+pub static OTLP_BATCH_SIZE: GucSetting<i32> = GucSetting::<i32>::new(512);
+pub static OTLP_TIMEOUT_MS: GucSetting<i32> = GucSetting::<i32>::new(5000);
 pub static ARCHIVE_DATABASE: GucSetting<Option<std::ffi::CString>> =
     GucSetting::<Option<std::ffi::CString>>::new(None);
 pub static RETENTION_DAYS: GucSetting<i32> = GucSetting::<i32>::new(30);
@@ -467,6 +478,76 @@ pub fn register() {
         &ARCHIVE,
         GucContext::Sighup,
         GucFlags::default(),
+    );
+    GucRegistry::define_bool_guc(
+        c"pg_profiler.otlp_enabled",
+        c"Send recorded statements as OpenTelemetry spans to a collector (OTLP/HTTP).",
+        c"Starts the exporter worker; it needs a server restart. See pg_profiler_export_info().",
+        &OTLP_ENABLED,
+        GucContext::Postmaster,
+        GucFlags::default(),
+    );
+    GucRegistry::define_string_guc(
+        c"pg_profiler.otlp_endpoint",
+        c"Base URL of the OTLP collector; spans go to <endpoint>/v1/traces.",
+        c"Only plain http:// is supported (no TLS): use a collector next to the server.",
+        &OTLP_ENDPOINT,
+        GucContext::Sighup,
+        GucFlags::SUPERUSER_ONLY,
+    );
+    GucRegistry::define_string_guc(
+        c"pg_profiler.otlp_headers",
+        c"Extra HTTP headers for the collector, as name=value pairs separated by commas.",
+        c"For example authorization=Bearer abc. Only superusers can see this setting.",
+        &OTLP_HEADERS,
+        GucContext::Sighup,
+        GucFlags::SUPERUSER_ONLY,
+    );
+    GucRegistry::define_string_guc(
+        c"pg_profiler.otlp_service_name",
+        c"The service.name resource attribute of the exported spans.",
+        c"",
+        &OTLP_SERVICE_NAME,
+        GucContext::Sighup,
+        GucFlags::default(),
+    );
+    GucRegistry::define_bool_guc(
+        c"pg_profiler.otlp_include_query_text",
+        c"Put the statement text in the exported spans (db.query.text).",
+        c"The text is not normalised and may contain literal values. Bind parameters are never exported.",
+        &OTLP_INCLUDE_QUERY_TEXT,
+        GucContext::Sighup,
+        GucFlags::default(),
+    );
+    GucRegistry::define_int_guc(
+        c"pg_profiler.otlp_export_interval_ms",
+        c"How often the exporter looks for new statements to send.",
+        c"",
+        &OTLP_EXPORT_INTERVAL_MS,
+        10,
+        60_000,
+        GucContext::Sighup,
+        GucFlags::UNIT_MS,
+    );
+    GucRegistry::define_int_guc(
+        c"pg_profiler.otlp_batch_size",
+        c"Statements per request to the collector.",
+        c"",
+        &OTLP_BATCH_SIZE,
+        1,
+        100_000,
+        GucContext::Sighup,
+        GucFlags::default(),
+    );
+    GucRegistry::define_int_guc(
+        c"pg_profiler.otlp_timeout_ms",
+        c"How long to wait for the collector to answer a request.",
+        c"",
+        &OTLP_TIMEOUT_MS,
+        100,
+        600_000,
+        GucContext::Sighup,
+        GucFlags::UNIT_MS,
     );
     GucRegistry::define_string_guc(
         c"pg_profiler.archive_database",
