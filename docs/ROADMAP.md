@@ -638,9 +638,48 @@ noise (about 10 %). That is on the shortest possible statements, but it means th
 - *Risk:* the spike removed the largest one. Left: cached plans are not affected by a changed
   stash until replanned, `pg_hint_plan` is version-sensitive, and the corpus was small.
 
-### Phase F: OTLP export  (M)
+### Phase F: OTLP export  (M) — built
 Already specified in [DESIGN.md](DESIGN.md) "Phase 2". Independent of A–E apart
 from using the span ids it adds to the record; schedule it whenever useful.
+
+**Status: implemented** (version 0.7.0; user documentation in the README, "OpenTelemetry export"),
+in two steps, with these differences from the design:
+
+- **F1, span identity.** `TraceRecord` gained `trace_id`, `span_id` and `parent_span_id` (368
+  bytes now). Instead of reusing the executor's start stack, a separate per-backend stack holds
+  every running *tracked* statement, executor and utility alike, so a statement inside a `DO`
+  block or a function finds its parent (the design's note about utility statements). Entries are
+  dropped with the sub-transaction they started in, like the start stack. Ids come from
+  `pg_prng`. `pg_profiler_spans()` exposes them, which is what the pg_regress test (`spans`) and
+  the end-to-end test use to match spans.
+- **F2, the exporter.** No `opentelemetry-proto`/`prost`: the few OTLP messages are encoded by
+  hand (`src/otlp.rs`, unit-tested against a small decoder). HTTP is `ureq` 2 *without* TLS,
+  which keeps TLS libraries (and their licences) out of the extension; `https://` endpoints are
+  not supported, a local collector is. The cursor and counters live in a small shared-memory
+  region of their own rather than in the ring header (no room there), so a restarted worker
+  continues where it was; `pg_profiler_export_info()` reads them instead of new columns in
+  `pg_profiler_info()`. The worker starts at a consistent state, so it runs on standbys too, and
+  connects to the archive database only to look up database and role names (refreshed every
+  minute). Collector answers 429 and 5xx, and connection errors, are retried (three tries,
+  backing off); other refusals drop the batch at once. Planning is a child span `PLAN`.
+  `otlp_endpoint` and `otlp_headers` are superuser-only settings, since they can carry credentials.
+- **Tests:** unit tests for the encoding (fields, timestamps, parents, errors, planning spans,
+  text on and off), pg_regress `spans` on 17, 18 and 19, and `scripts/e2e-otel.sh` against a real
+  collector (`docker-compose.otel.yml`): ids, parent links, status and attributes as the
+  extension recorded them; then the collector is stopped during a burst of statements (they run
+  as fast as before, failures and drops are counted) and started again (the export recovers).
+- **Dependencies and licences:** `ureq` 2 without TLS, with `base64`, `log`, `url`,
+  `percent-encoding` and `once_cell` (MIT or Apache-2.0); `url`'s `idna` brings in the ICU4X
+  crates (`icu_*`, `zerovec`, `yoke`, ...), under Unicode-3.0, a permissive licence that asks for
+  its notice to be kept with binary distributions.
+- **Found while testing it:** a statement that fails while it is planned (constant folding of
+  `1 / 0`, an unknown column) is recorded by the planner hook, which first went without ids; the
+  end-to-end test found its span arriving with a zero span id. It now gets a leaf span, and
+  pg_regress `spans` covers it. The demo traces with `track = all`, which makes the collector
+  print several megabytes a second; the end-to-end test pauses the workload while it runs.
+- **Not done:** reading an incoming W3C `traceparent` (sqlcommenter) so that database spans join
+  the application's trace, TLS, gzip, and exporting events (deadlocks, lock waits) as span events
+  or logs. The overhead budget still needs a quiet Linux host to measure.
 
 ### Phase G: persistence extras and replay  (L) — built
 Save traces to a table, load them back into the GUI, and a **replay** tool
@@ -743,7 +782,7 @@ what we did about it:
 
 ### Suggested order
 `A → H → D1 (parallel with B) → C → D2 → E0 → E1/E2/E3 → G`, with F slotted in
-wherever OTLP is wanted. A, H, B, C, D1, D2, E0, E1, E2, E3, E4 and G are done; F (OTLP export) is what is left.
+wherever OTLP is wanted. All phases (A to H) are done.
 
 ## 6. Cross-cutting concerns
 

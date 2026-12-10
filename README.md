@@ -163,7 +163,8 @@ only additions, and it needs the new library). **0.4.0** adds plan forcing (the 
 new history table; it changes `pg_profiler_purge`). **0.6.0** adds saved traces (three
 tables and the `pg_profiler_trace_*` functions; it needs the new library, whose archiver
 collects recordings) and changes `pg_profiler_runtime_stats` so that a standby shows only
-its own statistics. To cut a release: bump `version` in
+its own statistics. **0.7.0** adds OpenTelemetry export (`pg_profiler_spans()`,
+`pg_profiler_export_info()`; additions only, and it needs the new library). To cut a release: bump `version` in
 `Cargo.toml`, add `sql/pg_profiler--<old>--<new>.sql`, keep the old install script
 under `tests/upgrade/`, and extend the upgrade test.
 
@@ -576,6 +577,51 @@ forcing on 17 and 18 writes `pg_hint_plan`'s table and therefore does not. Savin
 recording traces need a writable database; the web UI can record a standby into the
 primary (see [Web UI](#web-ui)).
 
+### OpenTelemetry export (OTLP)
+
+Each recorded statement can be sent as an OpenTelemetry span to a collector, so it shows up
+next to the application's own traces (Jaeger, Tempo, Honeycomb, ...):
+
+```conf
+# postgresql.conf
+pg_profiler.otlp_enabled = on                              # restart
+pg_profiler.otlp_endpoint = 'http://otel-collector:4318'   # spans go to <endpoint>/v1/traces
+pg_profiler.otlp_service_name = 'orders-db'
+#pg_profiler.otlp_headers = 'authorization=Bearer ...'     # only superusers can see it
+#pg_profiler.otlp_include_query_text = off                 # leave the statement text out
+```
+
+A background worker reads the statement buffer every `otlp_export_interval_ms` (1 s) and
+sends up to `otlp_batch_size` (512) statements per request as OTLP/HTTP protobuf. Backends
+never wait for it: when the collector is slow or away, the buffer simply overwrites what was
+not sent, and the worker counts it. A request that fails is tried three times and then given
+up (counted as dropped), so the worker never falls behind for good; it starts again with new
+statements when the collector is back.
+
+- **Identity.** A top-level statement starts a trace; everything it runs (statements in
+  functions, `DO` blocks, ...) joins that trace with the statement that ran it as parent.
+  `pg_profiler_spans()` shows the ids, so a span can be found from a row of `pg_profiler()`.
+  Nested statements are only recorded with `pg_profiler.track = all`.
+- **Spans** are named `<operation> <database>` (`SELECT shop`, `CREATE shop`), of kind server,
+  with status error and the SQLSTATE for failed statements. Attributes follow the database
+  conventions (`db.system.name`, `db.namespace`, `db.operation.name`, `db.query.text`,
+  `db.response.status_code`, `db.response.returned_rows`, `client.address`) plus `pg_profiler.*`
+  (query id, plan id, planning and CPU time, block and WAL counters, user, application, pid,
+  nesting level). Planning time becomes a child span `PLAN <database>`. The resource has
+  `service.name` and `host.name`. Bind parameters are never exported; the statement text is
+  (it is not normalised) unless `otlp_include_query_text` is off.
+- **Status:** `SELECT * FROM pg_profiler_export_info()` (also on the web UI's Settings &
+  health page) shows whether the worker runs, where it sends, how many statements were sent,
+  dropped or are waiting, failed requests and the last error.
+- **Limits:** plain `http://` only (no TLS library is built in): send to a collector on the
+  same host or network and let that one use TLS. The worker connects to the archive database
+  only to look up database and role names, and runs on standbys too. Incoming W3C
+  `traceparent` comments are not read yet, so database spans start traces of their own.
+
+`docker-compose.otel.yml` adds a collector that prints the spans it gets
+(`docker compose ... logs -f otel-collector`), and `scripts/e2e-otel.sh` checks the export
+against it.
+
 ### Roles and privileges
 
 | Who | Can |
@@ -636,6 +682,14 @@ primary (see [Web UI](#web-ui)).
 | `pg_profiler.retention_days` | `30` | reload | Days of history to keep (`0` = forever) |
 | `pg_profiler.max_archive_size_mb` | `1024` | reload | Size cap for the history; the oldest day is dropped first (`0` = no cap) |
 | `pg_profiler.max_plans_per_query` | `20` | reload | Plans kept per query in the history (`0` = no cap) |
+| `pg_profiler.otlp_enabled` | `off` | restart | Send recorded statements as OpenTelemetry spans |
+| `pg_profiler.otlp_endpoint` | `http://localhost:4318` | reload | Collector base URL (`/v1/traces` is added); superusers only |
+| `pg_profiler.otlp_headers` | | reload | Extra HTTP headers, `name=value,name=value`; superusers only |
+| `pg_profiler.otlp_service_name` | `postgresql` | reload | `service.name` of the spans |
+| `pg_profiler.otlp_include_query_text` | `on` | reload | Put the statement text in the spans |
+| `pg_profiler.otlp_export_interval_ms` | `1000` | reload | How often the exporter looks for new statements |
+| `pg_profiler.otlp_batch_size` | `512` | reload | Statements per request |
+| `pg_profiler.otlp_timeout_ms` | `5000` | reload | How long to wait for the collector |
 
 Memory: everything is allocated once at server start. A statement slot is 368
 bytes + `max_query_len` + `max_param_len`; an event slot is 160 bytes +
