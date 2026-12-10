@@ -120,6 +120,8 @@ for i in "${!qids[@]}"; do
   [ -n "$pid" ] || continue
   r=$(post /api/control/force "{\"dbid\":${dbids[$i]},\"queryid\":\"${qids[$i]}\",\"plan_id\":\"$pid\"}")
   if [ "$ready" = no ]; then
+    # plans captured before the demo switched plan_format to json are refused for that first
+    grep -q 'stored as text' <<<"$r" && continue
     grep -q 'is not loaded' <<<"$r" || fail "forcing without $lib should say that it is not loaded: $r"
     forced=skipped; break
   fi
